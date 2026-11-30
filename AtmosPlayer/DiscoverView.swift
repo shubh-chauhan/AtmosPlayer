@@ -59,7 +59,10 @@ struct BrowseDestinations: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationDestination(for: MetaRef.self) { ref in
+                // One page per title: a link that swaps the page on top for another title
+                // (Spotlight, a link, the widget) otherwise kept the old page and its loaded details.
                 MetaDetailView(ref: ref)
+                    .id(ref)
                     .modifier(ZoomDestination(id: ref.id, namespace: zoom))
                     .environment(\.zoomNamespace, zoom)
             }
@@ -443,7 +446,10 @@ struct SearchScreen: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle("Search")
-            .searchable(text: $query, prompt: "Movies, series, people")
+            // Always shown: by default the field hid in the collapsed bar until you pulled the
+            // page down, so the Search tab opened with nowhere visible to type.
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Movies, series, people")
             .autocorrectionDisabled()
             .onSubmit(of: .search) { remember(trimmed) }
             .modifier(BrowseDestinations(zoom: zoom))

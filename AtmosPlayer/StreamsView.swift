@@ -97,7 +97,9 @@ struct StreamsView: View {
                             var item = DownloadPlayback.item(saved, url: url, queue: queue)
                             item.startOver = startOver
                             coordinator.play(item)
-                        } else if saved.phase == .failed {
+                        } else if saved.phase != .downloading {
+                            // Failed, or done but the file was deleted (e.g. in the Files app):
+                            // fetch it again, as the Downloads list on the Links tab does.
                             downloads.retry(saved)
                         }
                     }
@@ -117,7 +119,7 @@ struct StreamsView: View {
 
             if sources.isEmpty {
                 Section {
-                    Text("None of your addons provides streams for this. Add your stream addon in the Addons tab.")
+                    Text("None of your addons provides streams for this. Add your stream addon in the Stremio tab.")
                         .font(.footnote)
                 }
             }

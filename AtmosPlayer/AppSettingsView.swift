@@ -207,7 +207,8 @@ struct AppSettingsView: View {
                     if MDBList.isConfigured {
                         Label("Rotten Tomatoes, Metacritic & Letterboxd on", systemImage: "checkmark.circle.fill")
                     } else {
-                        Label("IMDb and TMDB only", systemImage: "info.circle")
+                        // TMDB's score only shows when this build has a TMDB token.
+                        Label(TMDB.isConfigured ? "IMDb and TMDB only" : "IMDb only", systemImage: "info.circle")
                     }
                 } header: {
                     Text("Ratings")

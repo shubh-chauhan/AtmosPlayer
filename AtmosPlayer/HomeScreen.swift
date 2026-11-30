@@ -174,23 +174,6 @@ struct HomeScreen: View {
                 let shows = followed
                 await Task { await calendar.load(series: shows) }.value
             }
-            // A title asked for by Spotlight or a link.
-            .task(id: router.revision) {
-                if case .title(let ref)? = router.pending {
-                    _ = router.take()
-                    path = NavigationPath()
-                    path.append(ref)
-                }
-            }
-            .task(id: coordinator.pendingResume) {
-                guard let id = coordinator.pendingResume else { return }
-                coordinator.pendingResume = nil
-                if let entry = watch.entries.first(where: { $0.ref.videoId == id }) {
-                    path = NavigationPath()
-                    // Its own task: clearing pendingResume above restarts (cancels) this one.
-                    Task { await resume(entry.ref) }
-                }
-            }
             .refreshable {
                 await account.sync(addons: addons, watch: watch)
                 await feed.load(force: true)
@@ -206,6 +189,25 @@ struct HomeScreen: View {
                         path.append(MetaRef(id: "tt0903747", type: "series", name: "Breaking Bad", poster: nil))
                     }
                 }
+            }
+        }
+        // On the stack itself, not its root page: the root isn't on screen while a title page is
+        // pushed, so a task there never ran and a link or the widget was ignored until you went back.
+        // A title asked for by Spotlight or a link.
+        .task(id: router.revision) {
+            if case .title(let ref)? = router.pending {
+                _ = router.take()
+                path = NavigationPath()
+                path.append(ref)
+            }
+        }
+        .task(id: coordinator.pendingResume) {
+            guard let id = coordinator.pendingResume else { return }
+            coordinator.pendingResume = nil
+            if let entry = watch.entries.first(where: { $0.ref.videoId == id }) {
+                path = NavigationPath()
+                // Its own task: clearing pendingResume above restarts (cancels) this one.
+                Task { await resume(entry.ref) }
             }
         }
     }
