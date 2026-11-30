@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var urlText = ""
     @State private var showFilePicker = false
     @State private var message: String?
+    @State private var confirmClearHistory = false
 
     /// Filled in by the CI build: where this repo's TestMedia folder is served from.
     private var testMediaBase: String {
@@ -99,7 +100,7 @@ struct HomeView: View {
                             }
                         }
                         .onDelete { history.remove(at: $0) }
-                        Button("Clear history", role: .destructive) { history.clear() }
+                        Button("Clear history", role: .destructive) { confirmClearHistory = true }
                     }
                 }
             }
@@ -107,6 +108,11 @@ struct HomeView: View {
             .navigationTitle("Links")
             .scrollDismissesKeyboard(.immediately)
             .keyboardDoneButton()
+            .confirmationDialog("Clear recent links?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+                Button("Clear", role: .destructive) { history.clear() }
+            } message: {
+                Text("The links you played are removed from this list.")
+            }
         }
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
             switch result {

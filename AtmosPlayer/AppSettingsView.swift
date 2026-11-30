@@ -103,6 +103,9 @@ struct AppSettingsView: View {
 
     @State private var cacheCleared = false
     @State private var confirmClearWatch = false
+    @State private var confirmClearLinks = false
+    /// Observed, so the count updates as waiting writes are sent.
+    @ObservedObject private var pending = PendingWrites.shared
     @AppStorage(TMDB.regionKey) private var region = ""
     private static let regions = ["US", "GB", "IN", "CA", "AU", "IE", "DE", "FR", "ES", "IT", "NL", "SE", "NO", "DK", "BR", "MX", "JP", "KR"]
 
@@ -240,10 +243,11 @@ struct AppSettingsView: View {
                     }
                     .disabled(cacheCleared)
                     Button("Clear Continue Watching", role: .destructive) { confirmClearWatch = true }
-                    Button("Clear recent links", role: .destructive) { history.clear() }
+                        .disabled(watch.entries.isEmpty)
+                    Button("Clear recent links", role: .destructive) { confirmClearLinks = true }
                         .disabled(history.entries.isEmpty)
-                    if PendingWrites.shared.count > 0 {
-                        LabeledContent("Waiting to sync", value: "\(PendingWrites.shared.count)")
+                    if pending.count > 0 {
+                        LabeledContent("Waiting to sync", value: "\(pending.count)")
                     }
                 }
 
@@ -266,6 +270,11 @@ struct AppSettingsView: View {
                 Button("Clear", role: .destructive) { watch.clearAll() }
             } message: {
                 Text("Resume points are removed here. Your Stremio account isn't changed.")
+            }
+            .confirmationDialog("Clear recent links?", isPresented: $confirmClearLinks, titleVisibility: .visible) {
+                Button("Clear", role: .destructive) { history.clear() }
+            } message: {
+                Text("The links you played are removed from the Links tab.")
             }
         }
     }

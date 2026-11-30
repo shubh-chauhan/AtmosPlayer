@@ -51,7 +51,7 @@ enum DiskStore {
 /// Progress, ✓ marks and history that couldn't reach Stremio or Trakt (no signal, server
 /// down) are saved here and sent again on the next sync, so nothing you watch is lost.
 @MainActor
-final class PendingWrites {
+final class PendingWrites: ObservableObject {
     static let shared = PendingWrites()
 
     enum Op: Codable, Equatable {
@@ -82,7 +82,7 @@ final class PendingWrites {
     }
 
     private let storeKey = "pendingWrites.v1"
-    private(set) var ops: [Op]
+    @Published private(set) var ops: [Op]
 
     private init() {
         ops = DiskStore.load(storeKey, as: [Op].self) ?? []
