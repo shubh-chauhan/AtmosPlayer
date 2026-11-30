@@ -288,7 +288,7 @@ struct StremioSignInView: View {
                         .submitLabel(.go)
                         .onSubmit { Task { await signIn() } }
                 } footer: {
-                    Text("Your password goes only to Stremio (api.strem.io) and isn't stored on the phone. Accounts that use Facebook or Apple sign-in need a Stremio password first (set one at stremio.com).")
+                    Text("Your password goes only to Stremio (api.strem.io) and isn't stored on this \(Device.name). Accounts that use Facebook or Apple sign-in need a Stremio password first (set one at stremio.com).")
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.red).font(.footnote) }

@@ -98,6 +98,8 @@ struct PressScaleButtonStyle: ButtonStyle {
 /// Sizes that differ between iPhone and iPad.
 enum Device {
     static let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    /// "iPad" or "iPhone", for text that names the device ("on this iPad").
+    static let name = isPad ? "iPad" : "iPhone"
     /// Posters, cards and stills are this much larger on iPad's bigger screen.
     static let scale: CGFloat = isPad ? 1.32 : 1
     static func size(_ value: CGFloat) -> CGFloat { (value * scale).rounded() }

@@ -135,7 +135,7 @@ struct AppSettingsView: View {
 
                 Section {
                     Picker("Preferred language", selection: $audioLanguage) {
-                        Text("Same as iPhone").tag("device")
+                        Text("Same as \(Device.name)").tag("device")
                         ForEach(LanguageChoices.codes, id: \.self) { Text(LanguageChoices.name($0)).tag($0) }
                     }
                     Toggle("TrueHD & DTS:X heights", isOn: $objectAudio)
@@ -151,19 +151,19 @@ struct AppSettingsView: View {
                         Text("Off").tag(0)
                         Text("1000 nits").tag(1000)
                         Text("1200 nits").tag(1200)
-                        Text("1600 nits (Pro iPhones)").tag(1600)
+                        Text(Device.isPad ? "1600 nits (iPad Pro)" : "1600 nits (Pro iPhones)").tag(1600)
                         Text("2000 nits").tag(2000)
                     }
                 } header: {
                     Text("Video")
                 } footer: {
-                    Text("Dolby Vision, HDR10 and HLG play in HDR on this iPhone. Turn Dolby Vision off only if a file's colours look wrong; it then plays its HDR10 picture.\n\nTone mapping keeps detail in HDR10 films mastered brighter than your screen (often 4000 nits) by mapping them to its real peak. Pick your iPhone's HDR peak brightness. Those films then play on the engine's own renderer: Picture in Picture is unavailable and E-AC-3 Atmos plays as its 5.1/7.1 bed. Dolby Vision, HDR10+ and HLG are not affected.")
+                    Text("Dolby Vision, HDR10 and HLG play in HDR on this \(Device.name). Turn Dolby Vision off only if a file's colours look wrong; it then plays its HDR10 picture.\n\nTone mapping keeps detail in HDR10 films mastered brighter than your screen (often 4000 nits) by mapping them to its real peak. Pick your \(Device.name)'s HDR peak brightness. Those films then play on the engine's own renderer: Picture in Picture is unavailable and E-AC-3 Atmos plays as its 5.1/7.1 bed. Dolby Vision, HDR10+ and HLG are not affected.")
                 }
 
                 Section("Subtitles") {
                     Picker("Turn on automatically", selection: $subtitleLanguage) {
                         Text("Never").tag("off")
-                        Text("iPhone language").tag("device")
+                        Text("\(Device.name) language").tag("device")
                         ForEach(LanguageChoices.codes, id: \.self) { Text(LanguageChoices.name($0)).tag($0) }
                     }
                     SubtitlePreview(scale: subtitleScale, color: subtitleColor, bold: subtitleBold,
@@ -265,7 +265,7 @@ struct AppSettingsView: View {
             }
             .readableWidth()
             .navigationTitle("Settings")
-            .confirmationDialog("Clear Continue Watching on this \(Device.isPad ? "iPad" : "iPhone")?", isPresented: $confirmClearWatch,
+            .confirmationDialog("Clear Continue Watching on this \(Device.name)?", isPresented: $confirmClearWatch,
                                 titleVisibility: .visible) {
                 Button("Clear", role: .destructive) { watch.clearAll() }
             } message: {

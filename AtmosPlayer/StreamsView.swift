@@ -91,7 +91,7 @@ struct StreamsView: View {
             }
 
             if let saved = downloads.entry(forVideo: video.videoId) {
-                Section("On this \(Device.isPad ? "iPad" : "iPhone")") {
+                Section("On this \(Device.name)") {
                     DownloadRow(entry: saved) {
                         if let url = downloads.fileURL(saved) {
                             var item = DownloadPlayback.item(saved, url: url, queue: queue)

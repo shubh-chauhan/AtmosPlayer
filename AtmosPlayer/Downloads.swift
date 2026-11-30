@@ -258,7 +258,7 @@ struct DownloadsSection: View {
             } header: {
                 Text("Downloads")
             } footer: {
-                Text("\(Self.size(store.totalBytes)) on this \(Device.isPad ? "iPad" : "iPhone"). Swipe left or touch and hold to delete. Downloads continue in the background.")
+                Text("\(Self.size(store.totalBytes)) on this \(Device.name). Swipe left or touch and hold to delete. Downloads continue in the background.")
             }
         }
     }

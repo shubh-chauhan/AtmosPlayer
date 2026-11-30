@@ -423,6 +423,12 @@ struct PlayerView: View {
             ], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+            // The band above leaves the middle clear, where the play and skip buttons sit; this
+            // soft dim behind them keeps them readable over a bright picture.
+            RadialGradient(colors: [.black.opacity(0.4), .black.opacity(0)], center: .center,
+                           startRadius: 0, endRadius: bigScreen ? 380 : 260)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             centerTransport
 
