@@ -161,6 +161,9 @@ enum SelfCheck {
         expect(ArtworkURL.best(backdrop, maxPixel: 2400)?.absoluteString == "https://image.tmdb.org/t/p/original/x.jpg"
                && ArtworkURL.best(backdrop, maxPixel: 900)?.absoluteString == backdrop,
                "TMDB art is asked for at full size only when the frame needs it")
+        expect(MetaResolver.trailerList("a", "b", ["b", "c", "a"]) == ["a", "b", "c"]
+               && MetaResolver.trailerList(nil, nil, []) == [],
+               "trailers are tried in order, each once")
         var titled = extras
         titled.textlessPoster = nil
         titled.poster = TMDB.imageBase + "w780/p.jpg"

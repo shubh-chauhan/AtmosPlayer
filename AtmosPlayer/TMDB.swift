@@ -288,6 +288,24 @@ extension TMDB.Details {
         Self.image(Self.best(images?.posters, where: { $0.iso_639_1 == "en" })?.file_path ?? poster_path, size: "w780")
     }
 
+    /// Every YouTube trailer and teaser TMDB lists, best first (official trailers, trailers,
+    /// then teasers). Many studio trailers can't play outside YouTube, so previews try these in turn.
+    var trailerIds: [String] {
+        let list = (videos?.results ?? []).compactMap(\.value).filter { $0.site == "YouTube" && $0.key != nil }
+        let rank: (Video) -> Int = { video in
+            switch (video.type ?? "", video.official == true) {
+            case ("Trailer", true): return 0
+            case ("Trailer", false): return 1
+            case ("Teaser", true): return 2
+            case ("Teaser", false): return 3
+            default: return 4
+            }
+        }
+        var seen = Set<String>()
+        return list.filter { rank($0) < 4 }.sorted { rank($0) < rank($1) }
+            .compactMap(\.key).filter { seen.insert($0).inserted }
+    }
+
     /// The YouTube trailer TMDB lists, official ones first.
     var trailerId: String? {
         let list = (videos?.results ?? []).compactMap(\.value).filter { $0.site == "YouTube" && $0.key != nil }
@@ -392,7 +410,8 @@ extension TMDB.Details {
             cast: Array(castList), crew: crewList,
             tmdbRating: (vote_count ?? 0) > 0 ? vote_average : nil, tmdbVotes: vote_count,
             textlessBackdrop: textlessBackdrop, backdrop: anyBackdrop, logo: logo, poster: poster,
-            textlessPoster: textlessPoster, version: MetaExtras.currentVersion, provenance: [:], availability: availability(region: TMDB.region))
+            textlessPoster: textlessPoster, version: MetaExtras.currentVersion, provenance: [:], availability: availability(region: TMDB.region),
+            trailers: trailerIds.isEmpty ? nil : trailerIds)
     }
 }
 
@@ -433,12 +452,14 @@ struct MetaExtras: Codable, Equatable {
     var textlessPoster: String?
     /// Bumped when a TMDB field is added, so details saved by an older build are fetched again.
     var version: Int?
-    static let currentVersion = 2
+    static let currentVersion = 3
     /// Field name → the source that filled it (only fields the first source left empty).
     var provenance: [String: String] = [:]
     /// Where the title is licensed to stream, rent or buy. This is not whether your addons
     /// have a stream for it: the two are unrelated.
     var availability: Availability?
+    /// YouTube trailers and teasers, best first (version 3).
+    var trailers: [String]?
 
     /// Text-free art shaped for the frame: a portrait poster for a tall one, else a backdrop.
     /// A tall frame takes the full-size titled poster before a backdrop: a 1280-wide backdrop

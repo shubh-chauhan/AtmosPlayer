@@ -70,7 +70,7 @@ final class TrailerPool {
     }
 
     fileprivate func park(_ item: Parked) {
-        item.web.evaluateJavaScript("window.player && player.pauseVideo && player.pauseVideo()")
+        item.web.evaluateJavaScript("window.setMuted && setMuted(true); window.player && player.pauseVideo && player.pauseVideo()")
         item.handler.target = nil
         item.web.removeFromSuperview()
         if let older = take(item.id) { Self.destroy(older.web) }
@@ -94,7 +94,9 @@ final class TrailerPool {
 
 /// The trailer layer for a big card. Put it right above the artwork, below the gradients.
 struct TrailerBackdrop: View {
-    let youtubeId: String?
+    /// Trailers tried in turn: one that won't play (embedding refused, removed, stuck) hands over
+    /// to the next.
+    let youtubeIds: [String]
     /// The card is the one being looked at (front page, nothing covering it).
     let active: Bool
     var muted = true
@@ -113,6 +115,16 @@ struct TrailerBackdrop: View {
     /// This trailer was parked and is being resumed: no wait, and a quicker fade.
     @State private var warm = false
     @State private var status = "waiting"
+    /// Which of `youtubeIds` is being tried.
+    @State private var attempt = 0
+
+    private var youtubeId: String? { attempt < youtubeIds.count ? youtubeIds[attempt] : nil }
+
+    /// Gives up on this trailer for the next one, if there is one.
+    private func tryNext(after failed: Int) {
+        guard attempt == failed, attempt + 1 < youtubeIds.count else { return }
+        attempt += 1
+    }
 
     private var wanted: Bool {
         youtubeId != nil && active && enabled && scenePhase == .active && TrailerPreviews.allowed
@@ -129,7 +141,9 @@ struct TrailerBackdrop: View {
                 // Fill the card the way artwork does (crop, never letterbox), slightly
                 // oversized so a widescreen trailer's black bars fall outside the card.
                 let size = Self.fill(geo.size, scale: 1.3)
-                YouTubeLoop(videoId: youtubeId, muted: muted, onStatus: { status = $0 }) { isPlaying in
+                let current = attempt
+                YouTubeLoop(videoId: youtubeId, muted: muted, onStatus: { status = $0 },
+                            onFailed: { tryNext(after: current) }) { isPlaying in
                     playing = isPlaying
                     // A beat after it starts, so the first frames are past (none needed on a resume).
                     Task { @MainActor in
@@ -156,6 +170,7 @@ struct TrailerBackdrop: View {
         }
         .allowsHitTesting(false)
         .onChange(of: showing) { _, value in onShowing(value) }
+        .onChange(of: youtubeIds) { _, _ in attempt = 0 }
         .task(id: Key(id: youtubeId, wanted: wanted)) {
             guard wanted else {
                 // Fade the video out first, then hand the player to the pool.
@@ -180,6 +195,11 @@ struct TrailerBackdrop: View {
                 guard !Task.isCancelled else { return }
             }
             armed = true
+            // Still not moving after a while (YouTube stuck on a check or a spinner): next one.
+            let tried = attempt
+            try? await Task.sleep(nanoseconds: 9_000_000_000)
+            guard !Task.isCancelled, !playing else { return }
+            tryNext(after: tried)
         }
     }
 
@@ -218,9 +238,10 @@ private struct YouTubeLoop: UIViewRepresentable {
     let videoId: String
     let muted: Bool
     var onStatus: (String) -> Void = { _ in }
+    var onFailed: () -> Void = {}
     let onPlaying: (Bool) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPlaying: onPlaying, onStatus: onStatus) }
+    func makeCoordinator() -> Coordinator { Coordinator(onPlaying: onPlaying, onStatus: onStatus, onFailed: onFailed) }
 
     func makeUIView(context: Context) -> UIView {
         let host = TrailerHost()
@@ -271,6 +292,7 @@ private struct YouTubeLoop: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         context.coordinator.onPlaying = onPlaying
         context.coordinator.onStatus = onStatus
+        context.coordinator.onFailed = onFailed
         if context.coordinator.muted != muted {
             context.coordinator.muted = muted
             context.coordinator.web?.evaluateJavaScript("window.setMuted && setMuted(\(muted))")
@@ -291,15 +313,18 @@ private struct YouTubeLoop: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler {
         var onPlaying: (Bool) -> Void
         var onStatus: (String) -> Void
+        var onFailed: () -> Void
         var muted = true
         var videoId = ""
         var started = false
         var web: WKWebView?
         fileprivate var handler: ScriptHandler?
 
-        init(onPlaying: @escaping (Bool) -> Void, onStatus: @escaping (String) -> Void) {
+        init(onPlaying: @escaping (Bool) -> Void, onStatus: @escaping (String) -> Void,
+             onFailed: @escaping () -> Void) {
             self.onPlaying = onPlaying
             self.onStatus = onStatus
+            self.onFailed = onFailed
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -315,6 +340,7 @@ private struct YouTubeLoop: UIViewRepresentable {
             } else if state == -2 {
                 started = false
                 onPlaying(false)
+                onFailed()
             }
         }
     }
@@ -326,6 +352,32 @@ private struct YouTubeLoop: UIViewRepresentable {
       var s = document.createElement('style');
       s.textContent = '*:not(:has(video)):not(video){visibility:hidden!important}video{visibility:visible!important}';
       (document.head || document.documentElement).appendChild(s);
+      // A preview is not the iPhone's Now Playing: a video playing with sound (or not muted at
+      // the element) lit up the Dynamic Island. Muted previews stay muted at the <video>
+      // itself, and the page's media session is kept empty.
+      window.__atmosMuted = true;
+      var quiet = function () {
+        try {
+          if (!navigator.mediaSession) return;
+          navigator.mediaSession.metadata = null;
+          ['play','pause','stop','seekbackward','seekforward','seekto','previoustrack','nexttrack'].forEach(function (a) {
+            try { navigator.mediaSession.setActionHandler(a, null); } catch (e) {}
+          });
+        } catch (e) {}
+      };
+      var hush = function (v) {
+        v.disableRemotePlayback = true;
+        if (window.__atmosMuted && !v.muted) v.muted = true;
+        quiet();
+      };
+      ['play','playing','volumechange','loadedmetadata'].forEach(function (name) {
+        document.addEventListener(name, function (e) { if (e.target && e.target.tagName === 'VIDEO') hush(e.target); }, true);
+      });
+      window.addEventListener('message', function (e) {
+        if (!e.data || typeof e.data.atmosMuted !== 'boolean') return;
+        window.__atmosMuted = e.data.atmosMuted;
+        document.querySelectorAll('video').forEach(function (v) { v.muted = e.data.atmosMuted; hush(v); });
+      });
     }
     """
 
@@ -340,7 +392,8 @@ private struct YouTubeLoop: UIViewRepresentable {
         <script>
         var player;
         function post(s){try{window.webkit.messageHandlers.yt.postMessage(s)}catch(e){}}
-        function setMuted(m){if(!player||!player.mute)return;if(m){player.mute()}else{player.unMute();player.setVolume(100)}}
+        function tell(m){var f=document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage({atmosMuted:m},'*')}}
+        function setMuted(m){tell(m);if(!player||!player.mute)return;if(m){player.mute()}else{setTimeout(function(){player.unMute();player.setVolume(100)},80)}}
         window.onerror=function(m){post('js '+m)};
         function onYouTubeIframeAPIReady(){post('api');
           player=new YT.Player('p',{videoId:'\(safe)',width:'100%',height:'100%',
@@ -348,7 +401,7 @@ private struct YouTubeLoop: UIViewRepresentable {
               iv_load_policy:3,disablekb:1,fs:0,cc_load_policy:0,start:4,origin:'\(TrailerPreviews.origin)',
               widget_referrer:'\(TrailerPreviews.origin)'},
             events:{
-              onReady:function(e){post('ready');e.target.mute();\(muted ? "" : "e.target.unMute();")e.target.playVideo()},
+              onReady:function(e){post('ready');e.target.mute();tell(true);\(muted ? "" : "setMuted(false);")e.target.playVideo()},
               onStateChange:function(e){post(e.data)},
               onError:function(e){post('error '+e.data);post(-2)}
             }});

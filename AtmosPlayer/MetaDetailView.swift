@@ -297,7 +297,7 @@ struct MetaDetailView: View {
                     .frame(width: geo.size.width, height: height + stretch)
                     .overlay(alignment: .bottom) {
                         // A fixed size, scaled on pull-down, so the video never re-lays out mid-gesture.
-                        TrailerBackdrop(youtubeId: meta?.trailerId,
+                        TrailerBackdrop(youtubeIds: MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []),
                                         active: onTop && !showBar && !starting && coordinator.current == nil,
                                         muted: trailerMuted, delay: 0.5) { trailerShowing = $0 }
                             .frame(width: geo.size.width, height: height)

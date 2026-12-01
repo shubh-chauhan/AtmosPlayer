@@ -473,11 +473,20 @@ enum MetaResolver {
         _ = await extras(for: ref)
     }
 
-    /// The title's YouTube trailer, from its full details: catalogs built from TMDB lists carry
-    /// none, so their titles look it up here (saved with the title, so once per title).
-    static func trailer(for ref: MetaRef) async -> String? {
-        guard mappable(ref.id) else { return nil }
-        return await resolve(ref, addons: [])?.trailerId
+    /// The title's YouTube trailers to try in turn, `first` (the catalog's) leading: its details'
+    /// trailer, then every one TMDB lists. Catalogs built from TMDB lists carry none, and many
+    /// studio trailers refuse to play outside YouTube, so one id alone often shows nothing.
+    static func trailers(for ref: MetaRef, first: String? = nil) async -> [String] {
+        guard mappable(ref.id) else { return first.map { [$0] } ?? [] }
+        let own = await resolve(ref, addons: [])?.trailerId
+        let more = await extras(for: ref)?.trailers ?? []
+        return trailerList(first, own, more)
+    }
+
+    /// Ids in order, each once.
+    static func trailerList(_ first: String?, _ own: String?, _ more: [String]) -> [String] {
+        var seen = Set<String>()
+        return ([first, own].compactMap { $0 } + more).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     /// A title's episode ids from its saved details (addon metas included), if it was opened before.

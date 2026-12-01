@@ -555,7 +555,7 @@ struct HeroCarousel: View {
     /// Trailer sound, like the TV app's speaker button. Muted again whenever Home leaves the screen.
     @State private var trailerMuted = true
     /// Trailers looked up for pages whose catalog listed none (titles from TMDB lists), by title id.
-    @State private var trailers: [String: String] = [:]
+    @State private var trailers: [String: [String]] = [:]
 
     private let interval: Double = 7
 
@@ -586,7 +586,7 @@ struct HeroCarousel: View {
                 ForEach(items) { item in
                     if item.id == activeId {
                         HeroCard(item: item, wide: wide, active: true, sideInset: sideInset,
-                                 trailerId: trailer(item),
+                                 trailers: trailer(item),
                                  previewing: !paused && onScreen && appeared,
                                  muted: trailerMuted,
                                  stretch: pull.stretch,
@@ -694,7 +694,7 @@ struct HeroCarousel: View {
                 guard !Task.isCancelled else { return }
             }
             // A page with a trailer waits a little longer, so the trailer has time to start.
-            let hasTrailer = activeItem.flatMap { trailer($0) } != nil && TrailerPreviews.enabled && TrailerPreviews.allowed
+            let hasTrailer = activeItem.map { !trailer($0).isEmpty } == true && TrailerPreviews.enabled && TrailerPreviews.allowed
             let duration = trailerShowing ? trailerInterval : hasTrailer ? trailerWait : interval
             withAnimation(.linear(duration: duration)) { fill = 1 }
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
@@ -709,13 +709,15 @@ struct HeroCarousel: View {
 
     private var activeItem: MetaPreview? { items.first { $0.id == activeId } }
 
-    /// The page's trailer: its catalog's, else one looked up.
-    private func trailer(_ item: MetaPreview) -> String? { item.trailerId ?? trailers[item.id] }
+    /// The page's trailers to try in turn: the looked-up list, else its catalog's one.
+    private func trailer(_ item: MetaPreview) -> [String] { trailers[item.id] ?? item.trailerId.map { [$0] } ?? [] }
 
-    /// Looks up the trailer for a page whose catalog listed none (TMDB lists never do).
+    /// Looks up every trailer for a page (TMDB lists carry none; a catalog's one may refuse to
+    /// play outside YouTube), so the preview has others to fall back on.
     private func findTrailer(_ item: MetaPreview) async {
-        guard item.trailerId == nil, trailers[item.id] == nil, TrailerPreviews.enabled, TrailerPreviews.allowed,
-              let found = await MetaResolver.trailer(for: MetaRef(item)), !Task.isCancelled else { return }
+        guard trailers[item.id] == nil, TrailerPreviews.enabled, TrailerPreviews.allowed else { return }
+        let found = await MetaResolver.trailers(for: MetaRef(item), first: item.trailerId)
+        guard !Task.isCancelled, !found.isEmpty else { return }
         trailers[item.id] = found
     }
 
@@ -773,8 +775,8 @@ struct HeroCard: View {
     var wide = false
     var active = true
     var sideInset: CGFloat = 0
-    /// The trailer to preview when the catalog entry has none (looked up by the carousel).
-    var trailerId: String?
+    /// Trailers to preview, tried in turn (looked up by the carousel).
+    var trailers: [String] = []
     /// Rested on and visible: its trailer may play.
     var previewing = false
     /// Trailer sound off (the carousel's speaker button).
@@ -811,7 +813,8 @@ struct HeroCard: View {
                                        value: active && pushedIn)
                     }
                     .overlay {
-                        TrailerBackdrop(youtubeId: trailerId ?? item.trailerId, active: previewing, muted: muted, onShowing: onTrailer)
+                        TrailerBackdrop(youtubeIds: trailers.isEmpty ? item.trailerId.map { [$0] } ?? [] : trailers,
+                                        active: previewing, muted: muted, onShowing: onTrailer)
                     }
                     .clipped()
 
