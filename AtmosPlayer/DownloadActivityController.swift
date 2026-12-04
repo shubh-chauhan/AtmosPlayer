@@ -206,16 +206,17 @@ final class DownloadActivityController {
     /// real Dynamic Island shows every step. The gallery is on screen first; then the app opens
     /// Settings (iOS hides an app's own activity while that app is on screen) and keeps running
     /// on a background task, because the activity goes away as soon as the app stops running.
+    /// CI takes its screenshot of each step, then writes a "go" file into the app's tmp folder
+    /// to move the demo on (screenshots can take many seconds, so fixed timers miss steps).
     ///
-    ///     t=0  start (gallery)   t=7  Settings   t=13  done (tick)   t=20  end   t=23  release
+    ///     start ─go-leave─► open Settings ─go-finish─► done (tick) ─go-end─► end
     func runDemo() async {
         demo = true
         let total: Int64 = 4_600_000_000
-        let start = Date()
-        // Fast, so the ring moves a visible amount between two screenshots (about 22 s to full).
+        // About 40 s to full, so the ring moves a visible amount between two screenshots.
         let state = DownloadAttributes.ContentState(
             phase: .downloading, title: "Interstellar", subtitle: nil, received: total * 38 / 100, total: total,
-            rate: 130_000_000, updatedAt: start, finished: 1, count: 3, artFile: nil)
+            rate: 78_000_000, updatedAt: Date(), finished: 1, count: 3, artFile: nil)
         demoLog("enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
         let running: Activity<DownloadAttributes>
         do {
@@ -227,26 +228,25 @@ final class DownloadActivityController {
         }
         activity = running
         demoLog("started id=\(running.id) state=\(running.activityState)")
+        if let range = state.progressRange {
+            demoLog(String(format: "ring range %.1f...%.1f", range.lowerBound.timeIntervalSince1970,
+                           range.upperBound.timeIntervalSince1970))
+        }
         Task { @MainActor in
             for await change in running.activityStateUpdates {
                 self.demoLog("state -> \(change)")
             }
         }
         Task { @MainActor in
-            for second in stride(from: 2, through: 30, by: 2) {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            for second in stride(from: 3, through: 90, by: 3) {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 let app = UIApplication.shared
                 self.demoLog("t+\(second)s activity=\(running.activityState) phase=\(running.content.state.phase) "
-                             + "app=\(app.applicationState.rawValue) bgLeft=\(Int(min(app.backgroundTimeRemaining, 999)))")
+                             + "app=\(app.applicationState.rawValue)")
             }
         }
 
-        if let range = state.progressRange {
-            demoLog(String(format: "ring range %.1f...%.1f", range.lowerBound.timeIntervalSince1970,
-                           range.upperBound.timeIntervalSince1970))
-        }
-
-        await demoWait(until: start, plus: 7)
+        await demoAwait("leave")
         let task = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
             self?.demoLog("background time ran out")
         }
@@ -256,36 +256,43 @@ final class DownloadActivityController {
             let opened = await UIApplication.shared.open(settings)
             demoLog("opened Settings: \(opened)")
         }
-        await demoWait(until: start, plus: 9)
+        for _ in 0..<40 where UIApplication.shared.applicationState != .background {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
         #if DEBUG
         if UIApplication.shared.applicationState == .active {
             demoLog("still on screen, going to the Home Screen")
             UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
         }
         #endif
+        demoLog("left the app, app=\(UIApplication.shared.applicationState.rawValue)")
 
-        await demoWait(until: start, plus: 13)
+        await demoAwait("finish")
         var done = running.content.state
         done.phase = .done
         done.finished = done.count
         done.received = done.total
         done.updatedAt = Date()
         await running.update(ActivityContent(state: done, staleDate: nil))
-        demoLog("finished state=\(running.activityState) phase=\(running.content.state.phase)")
+        demoLog("finished, sent \(done.phase), state=\(running.activityState)")
 
-        await demoWait(until: start, plus: 20)
+        await demoAwait("end")
         await running.end(nil, dismissalPolicy: .immediate)
         demoLog("ended state=\(running.activityState) left=\(Activity<DownloadAttributes>.activities.count)")
 
-        await demoWait(until: start, plus: 23)
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
         activity = nil
         demoLog("releasing the background task")
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    private func demoWait(until start: Date, plus seconds: TimeInterval) async {
-        let left = start.addingTimeInterval(seconds).timeIntervalSinceNow
-        if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+    /// Waits until CI writes `tmp/island-go-<step>` into the app's data folder (60 s at most).
+    private func demoAwait(_ step: String) async {
+        let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("island-go-" + step)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: path) {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        demoLog("go \(step) (\(FileManager.default.fileExists(atPath: path) ? "from CI" : "timed out"))")
     }
 
     /// Log lines for CI (read from the simulator console).
