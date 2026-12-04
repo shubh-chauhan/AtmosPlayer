@@ -1,0 +1,33 @@
+ISLAND [1796427581.9] enabled=true
+ISLAND [1796427582.2] started id=3DD18939-A484-47F3-B0CA-AE391B6BFEA5 state=active
+ISLAND [1796427582.2] ring range 1796427557.2...1796427622.1
+ISLAND [1796427582.3] state -> active
+ISLAND [1796427585.3] t+3s app=0 bgLeft=999
+ISLAND [1796427588.5] t+6s app=0 bgLeft=999
+ISLAND [1796427591.5] t+9s app=0 bgLeft=999
+ISLAND [1796427594.6] t+12s app=0 bgLeft=999
+ISLAND [1796427597.7] t+15s app=0 bgLeft=999
+ISLAND [1796427600.8] t+18s app=0 bgLeft=999
+ISLAND [1796427601.9] go leave (from CI)
+ISLAND [1796427601.9] background task 2
+ISLAND [1796427602.2] opened Settings: true
+ISLAND [1796427603.9] t+21s app=1 bgLeft=999
+ISLAND [1796427606.9] t+24s app=1 bgLeft=999
+ISLAND [1796427610.0] t+27s app=1 bgLeft=999
+ISLAND [1796427612.6] left the app, app=1
+ISLAND [1796427613.2] t+30s app=2 bgLeft=999
+ISLAND [1796427616.2] t+33s app=2 bgLeft=28
+ISLAND [1796427619.4] t+36s app=2 bgLeft=24
+ISLAND [1796427639.5] go finish (from CI)
+ISLAND [1796427639.5] t+39s app=2 bgLeft=4
+ISLAND [1796427639.6] finished, sent done, state=active
+ISLAND [1796427642.7] t+42s app=2 bgLeft=1
+ISLAND [1796427644.9] go end (from CI)
+ISLAND [1796427645.0] state -> dismissed
+ISLAND [1796427645.0] ended state=dismissed left=0
+ISLAND [1796427645.8] t+45s app=2 bgLeft=-1
+ISLAND shot island-gallery at 1796427585.9
+ISLAND go leave at 1796427601.7
+ISLAND Settings closed at 1796427628.8
+ISLAND go finish at 1796427636.0
+ISLAND go end at 1796427644.8
