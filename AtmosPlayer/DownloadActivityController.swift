@@ -306,9 +306,18 @@ final class DownloadActivityController {
     }
 
     /// Log lines for CI (read from the simulator console).
+    /// Written to `tmp/island.log` in the app's data folder, which CI reads (not the console:
+    /// a console pipe that CI stops reading blocks the app's main thread).
     private func demoLog(_ line: String) {
-        print(String(format: "ISLAND [%.1f] ", Date().timeIntervalSince1970) + line)
-        fflush(stdout)
+        let text = String(format: "ISLAND [%.1f] ", Date().timeIntervalSince1970) + line + "\n"
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("island.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
     }
 }
 
