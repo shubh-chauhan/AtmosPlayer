@@ -5,5 +5,6 @@ import SwiftUI
 struct AtmosWidgetsBundle: WidgetBundle {
     var body: some Widget {
         ContinueWatchingWidget()
+        DownloadActivityWidget()
     }
 }

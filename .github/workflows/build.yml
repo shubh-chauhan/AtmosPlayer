@@ -320,6 +320,23 @@ jobs:
           shot detail-fallback 16
           shot home-landscape 20
           shot detail-landscape 20
+          # The downloads Live Activity: every look in the app's gallery, then the real Dynamic
+          # Island over the Settings app while a made-up download runs (it finishes ~22 s in,
+          # shows the tick for 8 s, then goes away).
+          xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen island
+          sleep 8
+          xcrun simctl io "$UDID" screenshot shots/island-gallery.png
+          xcrun simctl launch "$UDID" com.apple.Preferences
+          sleep 4
+          xcrun simctl io "$UDID" screenshot shots/island-compact.png
+          sleep 8
+          xcrun simctl io "$UDID" screenshot shots/island-compact-later.png
+          sleep 9
+          xcrun simctl io "$UDID" screenshot shots/island-done.png
+          sleep 10
+          xcrun simctl io "$UDID" screenshot shots/island-gone.png
+          xcrun simctl terminate "$UDID" com.apple.Preferences 2>/dev/null || true
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
           xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen player
           sleep 7

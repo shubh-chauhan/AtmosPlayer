@@ -18,6 +18,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Self.orientationMask
     }
 
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // The downloads Live Activity follows the download list from launch on, including when
+        // iOS starts the app in the background to finish downloads.
+        if PreviewMode.screen != "island" {
+            DownloadActivityController.shared.start()
+        }
+        return true
+    }
+
     /// iOS woke the app because background downloads finished.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {

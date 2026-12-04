@@ -84,6 +84,7 @@ struct AppSettingsView: View {
 
     @AppStorage(Prefs.skipSeconds) private var skipSeconds = 10.0
     @AppStorage(TrailerPreviews.key) private var trailerPreviews = true
+    @AppStorage(DownloadActivityController.enabledKey) private var downloadActivity = true
     @AppStorage(Prefs.showRemaining) private var showRemaining = true
     @AppStorage(Prefs.autoplayNext) private var autoplayNext = true
     @AppStorage(Prefs.nextCountdown) private var nextCountdown = 8
@@ -131,6 +132,19 @@ struct AppSettingsView: View {
                     Text("Browsing")
                 } footer: {
                     Text("Muted trailers play in the big cards on Home and behind title pages after a moment. Never in Low Power Mode.")
+                }
+
+                Section {
+                    Toggle(Device.isPad ? "Show on the Lock Screen" : "Show in the Dynamic Island", isOn: $downloadActivity)
+                        .onChange(of: downloadActivity) { _, _ in
+                            DownloadActivityController.shared.settingChanged()
+                        }
+                } header: {
+                    Text("Downloads")
+                } footer: {
+                    Text(Device.isPad
+                         ? "While downloads run, their progress shows on the Lock Screen."
+                         : "While downloads run, their progress shows in the Dynamic Island and on the Lock Screen. It goes away when they finish.")
                 }
 
                 Section {

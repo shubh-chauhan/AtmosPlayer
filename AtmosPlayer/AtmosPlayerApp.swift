@@ -200,6 +200,16 @@ struct RootView: View {
             }
         }
         .task {
+            // CI screenshots only: the downloads Live Activity, with a made-up download.
+            if PreviewMode.screen == "island" {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                DownloadActivityController.shared.startDemo()
+            }
+        }
+        .overlay {
+            if PreviewMode.screen == "island" { DownloadIslandGallery() }
+        }
+        .task {
             // CI screenshots only: open the player on the Dolby test stream.
             if PreviewMode.screen == "player", let base = Bundle.main.object(forInfoDictionaryKey: "TestMediaBase") as? String,
                !base.isEmpty, let url = URL(string: base + "/dolby-atmos-test.m3u8") {
@@ -216,6 +226,11 @@ struct RootView: View {
                let id = components.queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty {
                 let type = components.queryItems?.first(where: { $0.name == "type" })?.value ?? "movie"
                 router.open(MetaRef(id: id, type: type, name: "", poster: nil))
+                return
+            }
+            // atmosplayer://downloads, from the downloads Live Activity.
+            if components.host == "downloads" {
+                tab = 1
                 return
             }
             // atmosplayer://resume?id=<video id>, from the Continue Watching widget.

@@ -15,6 +15,7 @@ enum SelfCheck {
         checkRecommendations()
         checkSearch()
         checkAdditions()
+        checkDownloadActivity()
         if failures.isEmpty {
             print("SELFCHECK PASS")
         } else {
@@ -419,6 +420,63 @@ enum SelfCheck {
                                    headerFields: ["Date": date])!
         }
         expect(ImagePipeline.isStale(response(daysAgo: 40)) && !ImagePipeline.isStale(response(daysAgo: 2)), "image expiry by Date header")
+    }
+    /// The downloads Live Activity: batch totals, the title it names, phases, and the time range
+    /// that lets the ring move by itself.
+    private static func checkDownloadActivity() {
+        func entry(_ id: String, _ name: String, _ phase: DownloadEntry.Phase, _ received: Int64, _ total: Int64,
+                   episode: String? = nil) -> DownloadEntry {
+            let video = VideoRef(type: episode == nil ? "movie" : "series", metaId: "tt\(id)", videoId: "tt\(id)",
+                                 name: name, poster: nil, episodeLabel: episode)
+            var e = DownloadEntry(id: id, video: video, source: "https://example.com/\(id).mkv")
+            e.phase = phase
+            e.received = received
+            e.total = total
+            return e
+        }
+        let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+
+        // One finished, one running: totals add up, the running one is named.
+        let batch = [entry("1", "Done one", .done, 100, 100), entry("2", "Running", .downloading, 50, 300, episode: "S1E2 · Pilot")]
+        let state = DownloadActivityState.make(members: batch, rate: 10, now: t0)
+        expect(state.phase == .downloading && state.received == 150 && state.total == 400, "batch bytes")
+        expect(state.title == "Running" && state.subtitle == "S1E2", "names the running download, short episode code")
+        expect(state.finished == 1 && state.count == 2 && state.position == "2 of 2", "position in the batch")
+        expect(state.percent == 37, "percent rounds down")
+
+        // A size not known yet: no total, no estimate.
+        let unsized = DownloadActivityState.make(members: [entry("3", "New", .downloading, 10, 0)], rate: 100, now: t0)
+        expect(unsized.total == 0 && unsized.fraction == 0 && unsized.progressRange == nil, "unknown size: no estimate")
+
+        // All finished: done; only failures: failed.
+        let allDone = DownloadActivityState.make(members: [entry("1", "A", .done, 5, 5), entry("2", "B", .done, 7, 7)], rate: 0, now: t0)
+        expect(allDone.phase == .done && allDone.fraction == 1 && allDone.status == "2 downloads ready", "done state")
+        let allFailed = DownloadActivityState.make(members: [entry("4", "C", .failed, 1, 9)], rate: 0, now: t0)
+        expect(allFailed.phase == .failed && allFailed.title == "C", "failed state")
+
+        // The timer range: at updatedAt it shows the real fraction, it ends at the padded estimate.
+        var timed = DownloadAttributes.ContentState(phase: .downloading, title: "X", subtitle: nil, received: 25,
+                                                    total: 100, rate: 10, updatedAt: t0, finished: 0, count: 1, artFile: nil)
+        if let range = timed.progressRange {
+            let shown = t0.timeIntervalSince(range.lowerBound) / range.upperBound.timeIntervalSince(range.lowerBound)
+            expect(abs(shown - 0.25) < 0.0001, "timer range shows the real fraction now")
+            expect(abs(range.upperBound.timeIntervalSince(t0) - 7.5 * DownloadAttributes.ContentState.estimatePadding) < 0.001,
+                   "timer range ends at the padded estimate")
+        } else {
+            expect(false, "timer range exists while the speed is known")
+        }
+        timed.rate = 0
+        expect(timed.progressRange == nil && timed.estimatedEnd == nil, "no speed: no timer range")
+
+        // Speed over the last few seconds.
+        var meter = DownloadRateMeter()
+        meter.add(0, at: t0)
+        expect(meter.rate == 0, "one sample: no speed yet")
+        meter.add(2000, at: t0.addingTimeInterval(2))
+        meter.add(4000, at: t0.addingTimeInterval(4))
+        expect(abs(meter.rate - 1000) < 0.001, "speed is bytes per second")
+        meter.add(100, at: t0.addingTimeInterval(5))
+        expect(meter.rate == 0, "a smaller total starts the measurement again")
     }
 }
 #endif

@@ -11,6 +11,8 @@ enum SharedContainer {
 
     static var artFolder: URL? { url?.appendingPathComponent("widget-art", isDirectory: true) }
     static var feedFile: URL? { url?.appendingPathComponent("continue-watching.json") }
+    /// Small artwork for the downloads Live Activity.
+    static var activityArtFolder: URL? { url?.appendingPathComponent("activity-art", isDirectory: true) }
 }
 
 /// One Continue Watching item as the widget shows it.
