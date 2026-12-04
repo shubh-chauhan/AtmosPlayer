@@ -149,7 +149,6 @@ final class DownloadActivityController {
             self.ending = nil
             // Gone from the island now; the Lock Screen keeps the result for two minutes.
             await finishing?.end(content, dismissalPolicy: .after(Date().addingTimeInterval(120)))
-            if self.demo { print("ISLAND ended"); fflush(stdout) }
             self.releaseBackground()
         }
     }
@@ -203,61 +202,53 @@ final class DownloadActivityController {
 
     // MARK: CI preview
 
-    /// A made-up download for the simulator screenshots: runs, then finishes after `doneAfter`.
-    func startDemo(doneAfter: TimeInterval = 15) {
+    /// CI step 1: a made-up download that is running. CI then closes the app, so the island
+    /// shows it (iOS hides an app's own activity while that app is on screen).
+    func startDemo() {
         demo = true
         let total: Int64 = 4_600_000_000
-        let start = Date()
         let state = DownloadAttributes.ContentState(
             phase: .downloading, title: "Interstellar", subtitle: nil, received: total * 38 / 100, total: total,
-            rate: 42_000_000, updatedAt: start, finished: 1, count: 3, artFile: nil)
-        let content = ActivityContent(state: state, staleDate: nil)
-        // Log lines for CI (read from the simulator console).
+            rate: 42_000_000, updatedAt: Date(), finished: 1, count: 3, artFile: nil)
         print("ISLAND enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
         do {
-            let started = try Activity.request(attributes: DownloadAttributes(), content: content, pushType: nil)
+            let started = try Activity.request(attributes: DownloadAttributes(),
+                                               content: ActivityContent(state: state, staleDate: nil), pushType: nil)
             activity = started
             print("ISLAND started id=\(started.id) state=\(started.activityState)")
         } catch {
             print("ISLAND request failed: \(error)")
         }
         fflush(stdout)
-        #if DEBUG
-        // CI only: go to the Home Screen after the gallery screenshot. iOS shows an app's Live
-        // Activity in the island only while that app is off screen, and opening another app
-        // from the simulator's command line left this one counted as on screen.
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            print("ISLAND going to the Home Screen")
+    }
+
+    /// CI step 2: the same activity, finished (the tick).
+    func finishDemo() async {
+        demo = true
+        guard let running = Activity<DownloadAttributes>.activities.first else {
+            print("ISLAND finish: no activity left")
             fflush(stdout)
-            UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
+            return
         }
-        #endif
-        Task { @MainActor in
-            for second in stride(from: 3, through: 42, by: 3) {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                let states = Activity<DownloadAttributes>.activities.map { "\($0.activityState)" }
-                print("ISLAND t+\(second)s activities=\(states) app=\(UIApplication.shared.applicationState.rawValue) "
-                      + "bgLeft=\(Int(min(UIApplication.shared.backgroundTimeRemaining, 999)))")
-                fflush(stdout)
-            }
+        var state = running.content.state
+        state.phase = .done
+        state.finished = state.count
+        state.received = state.total
+        state.updatedAt = Date()
+        await running.update(ActivityContent(state: state, staleDate: nil))
+        print("ISLAND finished state=\(running.activityState) phase=\(running.content.state.phase)")
+        fflush(stdout)
+    }
+
+    /// CI step 3: the activity goes away.
+    func endDemo() async {
+        demo = true
+        let all = Activity<DownloadAttributes>.activities
+        for running in all {
+            await running.end(nil, dismissalPolicy: .immediate)
         }
-        Task { @MainActor [weak self, state] in
-            try? await Task.sleep(nanoseconds: UInt64(doneAfter * 1_000_000_000))
-            guard let self else { return }
-            var final = state
-            final.phase = .done
-            final.finished = 3
-            final.received = total
-            final.updatedAt = Date()
-            let done = ActivityContent(state: final, staleDate: nil)
-            await self.activity?.update(done)
-            print("ISLAND sent done")
-            fflush(stdout)
-            // Longer than real use, so the screenshot can't miss the tick.
-            self.finishSoon(done, linger: 8)
-        }
-        holdBackground()
+        print("ISLAND ended \(all.count) left=\(Activity<DownloadAttributes>.activities.filter { $0.activityState == .active }.count)")
+        fflush(stdout)
     }
 }
 

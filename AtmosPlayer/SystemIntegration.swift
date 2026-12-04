@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // The downloads Live Activity follows the download list from launch on, including when
         // iOS starts the app in the background to finish downloads.
-        if PreviewMode.screen != "island" {
+        if PreviewMode.screen?.hasPrefix("island") != true {
             DownloadActivityController.shared.start()
         }
         return true
