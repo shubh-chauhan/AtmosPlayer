@@ -323,8 +323,10 @@ jobs:
           # The downloads Live Activity: every look in the app's gallery, then the real Dynamic
           # Island over the Settings app while a made-up download runs (it finishes ~22 s in,
           # shows the tick for 8 s, then goes away).
+          # Light mode, so the black island stands out against the Settings app.
+          xcrun simctl ui "$UDID" appearance light
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
-          xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen island
+          xcrun simctl launch --console-pty "$UDID" com.atmosplayer.app -previewScreen island > island.log 2>&1 &
           sleep 8
           xcrun simctl io "$UDID" screenshot shots/island-gallery.png
           xcrun simctl launch "$UDID" com.apple.Preferences
@@ -338,6 +340,10 @@ jobs:
           xcrun simctl io "$UDID" screenshot shots/island-gone.png
           xcrun simctl terminate "$UDID" com.apple.Preferences 2>/dev/null || true
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          xcrun simctl ui "$UDID" appearance dark
+          echo "Live Activity log:"
+          grep ISLAND island.log || echo "::warning::the island demo printed nothing"
+          cp island.log shots/island.log || true
           xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen player
           sleep 7
           xcrun simctl io "$UDID" screenshot shots/player.png

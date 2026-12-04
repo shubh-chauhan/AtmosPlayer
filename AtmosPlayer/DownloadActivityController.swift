@@ -211,7 +211,26 @@ final class DownloadActivityController {
             phase: .downloading, title: "Interstellar", subtitle: nil, received: total * 38 / 100, total: total,
             rate: 42_000_000, updatedAt: start, finished: 1, count: 3, artFile: nil)
         let content = ActivityContent(state: state, staleDate: nil)
-        activity = try? Activity.request(attributes: DownloadAttributes(), content: content, pushType: nil)
+        // Log lines for CI (read from the simulator console).
+        print("ISLAND enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
+        do {
+            let started = try Activity.request(attributes: DownloadAttributes(), content: content, pushType: nil)
+            activity = started
+            print("ISLAND started id=\(started.id) state=\(started.activityState)")
+        } catch {
+            print("ISLAND request failed: \(error)")
+        }
+        fflush(stdout)
+        Task { @MainActor in
+            var second: UInt64 = 0
+            for wait: UInt64 in [3, 9, 12, 10] {
+                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                second += wait
+                let states = Activity<DownloadAttributes>.activities.map { "\($0.activityState)" }
+                print("ISLAND t+\(second)s activities=\(states) app=\(UIApplication.shared.applicationState.rawValue)")
+                fflush(stdout)
+            }
+        }
         Task { @MainActor [weak self, state] in
             try? await Task.sleep(nanoseconds: UInt64(doneAfter * 1_000_000_000))
             guard let self else { return }

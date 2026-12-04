@@ -175,6 +175,17 @@ struct DownloadRing: View {
 
     @ViewBuilder
     private var ring: some View {
+        #if WIDGET_EXTENSION
+        systemRing
+        #else
+        // Inside the app (the CI gallery) a circular ProgressView is drawn as a spinner, so the
+        // ring the island shows is drawn by hand here.
+        DownloadDrawnRing(state: state, isStale: isStale)
+        #endif
+    }
+
+    @ViewBuilder
+    private var systemRing: some View {
         if let range = state.progressRange, !isStale {
             ProgressView(timerInterval: range, countsDown: false) {
                 EmptyView()
@@ -192,6 +203,32 @@ struct DownloadRing: View {
             .progressViewStyle(.circular)
             .tint(DownloadLook.accent)
         }
+    }
+}
+
+/// The island's ring, drawn by hand for in-app previews. It moves along the same time range.
+struct DownloadDrawnRing: View {
+    let state: DownloadAttributes.ContentState
+    var isStale = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.25)) { timeline in
+            let value = progress(at: timeline.date)
+            ZStack {
+                Circle().stroke(DownloadLook.accent.opacity(0.25), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: value)
+                    .stroke(DownloadLook.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .padding(1.5)
+        }
+    }
+
+    private func progress(at date: Date) -> Double {
+        guard let range = state.progressRange, !isStale else { return state.fraction }
+        let span = range.upperBound.timeIntervalSince(range.lowerBound)
+        return min(max(date.timeIntervalSince(range.lowerBound) / span, 0), 1)
     }
 }
 
