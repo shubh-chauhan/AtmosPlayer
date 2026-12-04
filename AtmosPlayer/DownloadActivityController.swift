@@ -221,6 +221,17 @@ final class DownloadActivityController {
             print("ISLAND request failed: \(error)")
         }
         fflush(stdout)
+        #if DEBUG
+        // CI only: go to the Home Screen after the gallery screenshot. iOS shows an app's Live
+        // Activity in the island only while that app is off screen, and opening another app
+        // from the simulator's command line left this one counted as on screen.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            print("ISLAND going to the Home Screen")
+            fflush(stdout)
+            UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
+        }
+        #endif
         Task { @MainActor in
             var second: UInt64 = 0
             for wait: UInt64 in [3, 9, 12, 10] {
