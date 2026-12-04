@@ -202,52 +202,81 @@ final class DownloadActivityController {
 
     // MARK: CI preview
 
-    /// CI step 1: a made-up download that is running. CI then closes the app, so the island
-    /// shows it (iOS hides an app's own activity while that app is on screen).
-    func startDemo() {
+    /// CI only (`-previewScreen island`): a made-up download, played out in one launch so the
+    /// real Dynamic Island shows every step. The gallery is on screen first; then the app goes to
+    /// the Home Screen (iOS hides an app's own activity while it is on screen) and keeps running
+    /// on a background task, because the activity goes away as soon as the app stops running.
+    ///
+    ///     t=0  start (gallery)   t=7  Home Screen   t=13  done (tick)   t=20  end   t=23  release
+    func runDemo() async {
         demo = true
         let total: Int64 = 4_600_000_000
+        let start = Date()
+        // Fast, so the ring moves a visible amount between two screenshots (about 22 s to full).
         let state = DownloadAttributes.ContentState(
             phase: .downloading, title: "Interstellar", subtitle: nil, received: total * 38 / 100, total: total,
-            rate: 42_000_000, updatedAt: Date(), finished: 1, count: 3, artFile: nil)
-        print("ISLAND enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
+            rate: 130_000_000, updatedAt: start, finished: 1, count: 3, artFile: nil)
+        demoLog("enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled)")
+        let running: Activity<DownloadAttributes>
         do {
-            let started = try Activity.request(attributes: DownloadAttributes(),
-                                               content: ActivityContent(state: state, staleDate: nil), pushType: nil)
-            activity = started
-            print("ISLAND started id=\(started.id) state=\(started.activityState)")
+            running = try Activity.request(attributes: DownloadAttributes(),
+                                           content: ActivityContent(state: state, staleDate: nil), pushType: nil)
         } catch {
-            print("ISLAND request failed: \(error)")
-        }
-        fflush(stdout)
-    }
-
-    /// CI step 2: the same activity, finished (the tick).
-    func finishDemo() async {
-        demo = true
-        guard let running = Activity<DownloadAttributes>.activities.first else {
-            print("ISLAND finish: no activity left")
-            fflush(stdout)
+            demoLog("request failed: \(error)")
             return
         }
-        var state = running.content.state
-        state.phase = .done
-        state.finished = state.count
-        state.received = state.total
-        state.updatedAt = Date()
-        await running.update(ActivityContent(state: state, staleDate: nil))
-        print("ISLAND finished state=\(running.activityState) phase=\(running.content.state.phase)")
-        fflush(stdout)
+        activity = running
+        demoLog("started id=\(running.id) state=\(running.activityState)")
+        Task { @MainActor in
+            for await change in running.activityStateUpdates {
+                self.demoLog("state -> \(change)")
+            }
+        }
+        Task { @MainActor in
+            for second in stride(from: 2, through: 30, by: 2) {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let app = UIApplication.shared
+                self.demoLog("t+\(second)s activity=\(running.activityState) phase=\(running.content.state.phase) "
+                             + "app=\(app.applicationState.rawValue) bgLeft=\(Int(min(app.backgroundTimeRemaining, 999)))")
+            }
+        }
+
+        await demoWait(until: start, plus: 7)
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
+            self?.demoLog("background time ran out")
+        }
+        #if DEBUG
+        demoLog("going to the Home Screen")
+        UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
+        #endif
+
+        await demoWait(until: start, plus: 13)
+        var done = running.content.state
+        done.phase = .done
+        done.finished = done.count
+        done.received = done.total
+        done.updatedAt = Date()
+        await running.update(ActivityContent(state: done, staleDate: nil))
+        demoLog("finished state=\(running.activityState) phase=\(running.content.state.phase)")
+
+        await demoWait(until: start, plus: 20)
+        await running.end(nil, dismissalPolicy: .immediate)
+        demoLog("ended state=\(running.activityState) left=\(Activity<DownloadAttributes>.activities.count)")
+
+        await demoWait(until: start, plus: 23)
+        activity = nil
+        demoLog("releasing the background task")
+        UIApplication.shared.endBackgroundTask(task)
     }
 
-    /// CI step 3: the activity goes away.
-    func endDemo() async {
-        demo = true
-        let all = Activity<DownloadAttributes>.activities
-        for running in all {
-            await running.end(nil, dismissalPolicy: .immediate)
-        }
-        print("ISLAND ended \(all.count) left=\(Activity<DownloadAttributes>.activities.filter { $0.activityState == .active }.count)")
+    private func demoWait(until start: Date, plus seconds: TimeInterval) async {
+        let left = start.addingTimeInterval(seconds).timeIntervalSinceNow
+        if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+    }
+
+    /// Log lines for CI (read from the simulator console).
+    private func demoLog(_ line: String) {
+        print("ISLAND \(line)")
         fflush(stdout)
     }
 }

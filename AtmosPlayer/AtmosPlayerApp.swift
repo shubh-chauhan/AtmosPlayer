@@ -201,18 +201,9 @@ struct RootView: View {
         }
         .task {
             // CI screenshots only: the downloads Live Activity, with a made-up download.
-            switch PreviewMode.screen {
-            case "island":
+            if PreviewMode.screen == "island" {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                DownloadActivityController.shared.startDemo()
-            case "island-done":
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await DownloadActivityController.shared.finishDemo()
-            case "island-end":
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await DownloadActivityController.shared.endDemo()
-            default:
-                break
+                await DownloadActivityController.shared.runDemo()
             }
         }
         .overlay {
