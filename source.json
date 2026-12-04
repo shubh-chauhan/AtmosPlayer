@@ -1,0 +1,41 @@
+{
+  "name": "Atmos Player",
+  "identifier": "com.atmosplayer.source",
+  "subtitle": "Builds of Atmos Player",
+  "iconURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/icon.png",
+  "sourceURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/source.json",
+  "apps": [
+    {
+      "name": "Atmos Player",
+      "bundleIdentifier": "com.atmosplayer.app",
+      "developerName": "shubh-chauhan",
+      "subtitle": "Atmos and Dolby Vision player",
+      "localizedDescription": "Stremio streams with Dolby Atmos and Dolby Vision.",
+      "iconURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/icon.png",
+      "tintColor": "6B66FF",
+      "category": "entertainment",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.1.91",
+          "buildVersion": "91",
+          "date": "2026-12-04T23:34:26Z",
+          "localizedDescription": "Island preview: wait longer for the tick in the video [screens]",
+          "downloadURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/AtmosPlayer-0.1.91.ipa",
+          "size": 13613975,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      },
+      "version": "0.1.91",
+      "versionDate": "2026-12-04T23:34:26Z",
+      "versionDescription": "Island preview: wait longer for the tick in the video [screens]",
+      "downloadURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/AtmosPlayer-0.1.91.ipa",
+      "size": 13613975
+    }
+  ],
+  "news": []
+}
