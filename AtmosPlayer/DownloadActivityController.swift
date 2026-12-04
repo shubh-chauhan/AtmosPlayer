@@ -31,6 +31,7 @@ final class DownloadActivityController {
     private var started = false
     /// CI preview: a made-up download instead of the real list.
     private var demo = false
+    private var demoTask: UIBackgroundTaskIdentifier = .invalid
 
     static var enabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
@@ -241,16 +242,17 @@ final class DownloadActivityController {
             for second in stride(from: 3, through: 90, by: 3) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 let app = UIApplication.shared
-                self.demoLog("t+\(second)s activity=\(running.activityState) phase=\(running.content.state.phase) "
-                             + "app=\(app.applicationState.rawValue) bgLeft=\(Int(min(app.backgroundTimeRemaining, 999)))")
+                self.demoLog("t+\(second)s app=\(app.applicationState.rawValue) "
+                             + "bgLeft=\(Int(min(app.backgroundTimeRemaining, 999)))")
             }
         }
 
         await demoAwait("leave")
-        let task = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
+        demoTask = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
             self?.demoLog("background time ran out")
+            self?.endDemoTask()
         }
-        demoLog("background task \(task.rawValue) (invalid=\(task == .invalid))")
+        demoLog("background task \(demoTask.rawValue)")
         // Leave the app the normal way (open Settings), so it keeps running on the background
         // task. The private "go Home" call is only a fallback: it stops the app's main thread.
         if let settings = URL(string: UIApplication.openSettingsURLString) {
@@ -284,7 +286,14 @@ final class DownloadActivityController {
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         activity = nil
         demoLog("releasing the background task")
-        UIApplication.shared.endBackgroundTask(task)
+        endDemoTask()
+    }
+
+    /// Ends the demo's background task. iOS kills an app that lets one run out without this.
+    private func endDemoTask() {
+        guard demoTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(demoTask)
+        demoTask = .invalid
     }
 
     /// Waits until CI writes `tmp/island-go-<step>` into the app's data folder (60 s at most).

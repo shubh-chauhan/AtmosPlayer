@@ -355,18 +355,21 @@ jobs:
           island_shot island-gallery
           island_go leave
           island_wait "left the app" 40
+          # The island stays hidden over the Settings page the app opened; close Settings so the
+          # Home Screen shows. The app keeps running in the background (30 s of background time).
+          xcrun simctl terminate "$UDID" com.apple.Preferences 2>/dev/null || true
           sleep 2
           island_shot island-running
-          sleep 5
+          sleep 3
           island_shot island-running-later
           island_go finish
-          island_wait "finished, sent" 30
-          sleep 2
+          island_wait "finished, sent" 20
+          sleep 1
           island_shot island-done
           sleep 2
           island_shot island-done-later
           island_go end
-          island_wait "ended state=" 30
+          island_wait "ended state=" 20
           sleep 2
           island_shot island-gone
           sleep 2
@@ -378,10 +381,9 @@ jobs:
             'eventMessage CONTAINS[c] "atmosplayer" OR process CONTAINS[c] "activit" OR process == "chronod" OR subsystem CONTAINS[c] "activitykit"' \
             > island-system-full.log 2>&1 || true
           echo "system log lines: $(wc -l < island-system-full.log)"
-          grep -iE 'atmosplayer|activit' island-system-full.log \
+          grep -v 'compose failure' island-system-full.log | grep -iE 'atmosplayer|activit' \
             | grep -iE 'terminat|suspend|kill|exit|crash|end|dismiss|remov|invalid|assertion|jetsam|watchdog|state|reason|fail|error' \
-            | tail -250 > shots/island-system.log || true
-          tail -1500 island-system-full.log > shots/island-system-full.log || true
+            | tail -400 > shots/island-system.log || true
           for f in $(ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i atmos | head -3); do
             echo "=== crash report $f" >> shots/island-system.log
             head -80 ~/Library/Logs/DiagnosticReports/"$f" >> shots/island-system.log
