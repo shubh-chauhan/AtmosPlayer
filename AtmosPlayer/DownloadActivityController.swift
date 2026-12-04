@@ -136,9 +136,10 @@ final class DownloadActivityController {
     }
 
     /// Shows the tick (or the warning) for a moment, then ends the activity.
-    private func finishSoon(_ content: ActivityContent<DownloadAttributes.ContentState>, linger: TimeInterval = doneLinger) {
+    private func finishSoon(_ content: ActivityContent<DownloadAttributes.ContentState>) {
         guard ending == nil else { return }
         holdBackground()
+        let linger = Self.doneLinger
         ending = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(linger * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
