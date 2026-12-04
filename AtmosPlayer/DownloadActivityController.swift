@@ -149,6 +149,7 @@ final class DownloadActivityController {
             self.ending = nil
             // Gone from the island now; the Lock Screen keeps the result for two minutes.
             await finishing?.end(content, dismissalPolicy: .after(Date().addingTimeInterval(120)))
+            if self.demo { print("ISLAND ended"); fflush(stdout) }
             self.releaseBackground()
         }
     }
@@ -203,7 +204,7 @@ final class DownloadActivityController {
     // MARK: CI preview
 
     /// A made-up download for the simulator screenshots: runs, then finishes after `doneAfter`.
-    func startDemo(doneAfter: TimeInterval = 22) {
+    func startDemo(doneAfter: TimeInterval = 15) {
         demo = true
         let total: Int64 = 4_600_000_000
         let start = Date()
@@ -233,12 +234,11 @@ final class DownloadActivityController {
         }
         #endif
         Task { @MainActor in
-            var second: UInt64 = 0
-            for wait: UInt64 in [3, 9, 12, 10] {
-                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
-                second += wait
+            for second in stride(from: 3, through: 42, by: 3) {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 let states = Activity<DownloadAttributes>.activities.map { "\($0.activityState)" }
-                print("ISLAND t+\(second)s activities=\(states) app=\(UIApplication.shared.applicationState.rawValue)")
+                print("ISLAND t+\(second)s activities=\(states) app=\(UIApplication.shared.applicationState.rawValue) "
+                      + "bgLeft=\(Int(min(UIApplication.shared.backgroundTimeRemaining, 999)))")
                 fflush(stdout)
             }
         }
@@ -252,6 +252,8 @@ final class DownloadActivityController {
             final.updatedAt = Date()
             let done = ActivityContent(state: final, staleDate: nil)
             await self.activity?.update(done)
+            print("ISLAND sent done")
+            fflush(stdout)
             // Longer than real use, so the screenshot can't miss the tick.
             self.finishSoon(done, linger: 8)
         }

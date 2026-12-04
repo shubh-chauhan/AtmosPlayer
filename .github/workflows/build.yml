@@ -321,7 +321,7 @@ jobs:
           shot home-landscape 20
           shot detail-landscape 20
           # The downloads Live Activity: every look in the app's gallery, then the real Dynamic
-          # Island over the Home Screen while a made-up download runs (it finishes ~22 s in,
+          # Island over the Home Screen while a made-up download runs (it finishes ~17 s in,
           # shows the tick for 8 s, then goes away).
           # Light mode, so the black island stands out.
           xcrun simctl ui "$UDID" appearance light
@@ -329,15 +329,12 @@ jobs:
           xcrun simctl launch --console-pty "$UDID" com.atmosplayer.app -previewScreen island > island.log 2>&1 &
           sleep 7
           xcrun simctl io "$UDID" screenshot shots/island-gallery.png
-          # The app goes to the Home Screen by itself ~7 s after launch (preview mode only).
-          sleep 5
-          xcrun simctl io "$UDID" screenshot shots/island-compact.png
-          sleep 8
-          xcrun simctl io "$UDID" screenshot shots/island-compact-later.png
-          sleep 9
-          xcrun simctl io "$UDID" screenshot shots/island-done.png
-          sleep 10
-          xcrun simctl io "$UDID" screenshot shots/island-gone.png
+          # The app goes to the Home Screen by itself ~8 s after launch, sends "done" ~17 s in,
+          # and ends the activity ~8 s later (preview mode only). A shot every 3 s.
+          for t in 10 13 16 19 22 25 28 31 34 37; do
+            sleep 3
+            xcrun simctl io "$UDID" screenshot "shots/island-t$t.png"
+          done
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
           xcrun simctl ui "$UDID" appearance dark
           echo "Live Activity log:"
