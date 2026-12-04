@@ -373,6 +373,19 @@ jobs:
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
           xcrun simctl ui "$UDID" appearance dark
           cat island-shots.log >> island.log
+          # Why the app or its activity stops: RunningBoard, Live Activity and crash lines.
+          xcrun simctl spawn "$UDID" log show --last 6m --style compact --predicate \
+            'eventMessage CONTAINS[c] "atmosplayer" OR process CONTAINS[c] "activit" OR process == "chronod" OR subsystem CONTAINS[c] "activitykit"' \
+            > island-system-full.log 2>&1 || true
+          echo "system log lines: $(wc -l < island-system-full.log)"
+          grep -iE 'atmosplayer|activit' island-system-full.log \
+            | grep -iE 'terminat|suspend|kill|exit|crash|end|dismiss|remov|invalid|assertion|jetsam|watchdog|state|reason|fail|error' \
+            | tail -250 > shots/island-system.log || true
+          tail -1500 island-system-full.log > shots/island-system-full.log || true
+          for f in $(ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i atmos | head -3); do
+            echo "=== crash report $f" >> shots/island-system.log
+            head -80 ~/Library/Logs/DiagnosticReports/"$f" >> shots/island-system.log
+          done
           echo "Live Activity log:"
           grep ISLAND island.log || echo "::warning::the island demo printed nothing"
           cp island.log shots/island.log || true

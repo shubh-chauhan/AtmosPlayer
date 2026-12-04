@@ -242,7 +242,7 @@ final class DownloadActivityController {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 let app = UIApplication.shared
                 self.demoLog("t+\(second)s activity=\(running.activityState) phase=\(running.content.state.phase) "
-                             + "app=\(app.applicationState.rawValue)")
+                             + "app=\(app.applicationState.rawValue) bgLeft=\(Int(min(app.backgroundTimeRemaining, 999)))")
             }
         }
 
@@ -250,6 +250,7 @@ final class DownloadActivityController {
         let task = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
             self?.demoLog("background time ran out")
         }
+        demoLog("background task \(task.rawValue) (invalid=\(task == .invalid))")
         // Leave the app the normal way (open Settings), so it keeps running on the background
         // task. The private "go Home" call is only a fallback: it stops the app's main thread.
         if let settings = URL(string: UIApplication.openSettingsURLString) {
