@@ -354,7 +354,8 @@ jobs:
           sleep 3
           echo "ISLAND shot island-gallery at $(date +%s.%N | cut -c1-12)" >> island-shots.log
           xcrun simctl io "$UDID" screenshot shots/island-gallery.png
-          # A video of the real island from here on (stills can take a minute on this runner).
+          # A video of the real island from here on: stills often leave the island out, and can
+          # take a minute on this runner.
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force island-demo.mp4 &
           REC=$!
           sleep 2
@@ -366,10 +367,12 @@ jobs:
           echo "ISLAND Settings closed at $(date +%s.%N | cut -c1-12)" >> island-shots.log
           sleep 7
           island_go finish
-          island_wait "finished, sent" 30
+          # This simulator pauses the app soon after it leaves the screen and wakes it later, so
+          # the tick can take a while. The ring keeps moving on its own meanwhile.
+          island_wait "finished, sent" 90
           sleep 5
           island_go end
-          island_wait "ended state=" 30
+          island_wait "ended state=" 60
           sleep 4
           kill -INT "$REC" 2>/dev/null || true
           wait "$REC" 2>/dev/null || true
