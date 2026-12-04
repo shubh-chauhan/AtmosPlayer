@@ -203,11 +203,11 @@ final class DownloadActivityController {
     // MARK: CI preview
 
     /// CI only (`-previewScreen island`): a made-up download, played out in one launch so the
-    /// real Dynamic Island shows every step. The gallery is on screen first; then the app goes to
-    /// the Home Screen (iOS hides an app's own activity while it is on screen) and keeps running
+    /// real Dynamic Island shows every step. The gallery is on screen first; then the app opens
+    /// Settings (iOS hides an app's own activity while that app is on screen) and keeps running
     /// on a background task, because the activity goes away as soon as the app stops running.
     ///
-    ///     t=0  start (gallery)   t=7  Home Screen   t=13  done (tick)   t=20  end   t=23  release
+    ///     t=0  start (gallery)   t=7  Settings   t=13  done (tick)   t=20  end   t=23  release
     func runDemo() async {
         demo = true
         let total: Int64 = 4_600_000_000
@@ -241,13 +241,27 @@ final class DownloadActivityController {
             }
         }
 
+        if let range = state.progressRange {
+            demoLog(String(format: "ring range %.1f...%.1f", range.lowerBound.timeIntervalSince1970,
+                           range.upperBound.timeIntervalSince1970))
+        }
+
         await demoWait(until: start, plus: 7)
         let task = UIApplication.shared.beginBackgroundTask(withName: "Island preview") { [weak self] in
             self?.demoLog("background time ran out")
         }
+        // Leave the app the normal way (open Settings), so it keeps running on the background
+        // task. The private "go Home" call is only a fallback: it stops the app's main thread.
+        if let settings = URL(string: UIApplication.openSettingsURLString) {
+            let opened = await UIApplication.shared.open(settings)
+            demoLog("opened Settings: \(opened)")
+        }
+        await demoWait(until: start, plus: 9)
         #if DEBUG
-        demoLog("going to the Home Screen")
-        UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
+        if UIApplication.shared.applicationState == .active {
+            demoLog("still on screen, going to the Home Screen")
+            UIControl().sendAction(#selector(URLSessionTask.suspend), to: UIApplication.shared, for: nil)
+        }
         #endif
 
         await demoWait(until: start, plus: 13)
@@ -276,7 +290,7 @@ final class DownloadActivityController {
 
     /// Log lines for CI (read from the simulator console).
     private func demoLog(_ line: String) {
-        print("ISLAND \(line)")
+        print(String(format: "ISLAND [%.1f] ", Date().timeIntervalSince1970) + line)
         fflush(stdout)
     }
 }
