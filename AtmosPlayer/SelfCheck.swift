@@ -164,6 +164,11 @@ enum SelfCheck {
         expect(MetaResolver.trailerList("a", "b", ["b", "c", "a"]) == ["a", "b", "c"]
                && MetaResolver.trailerList(nil, nil, []) == [],
                "trailers are tried in order, each once")
+        expect(ArtworkURL.fillCrop(CGRect(x: 0, y: 0, width: 240, height: 135), aspect: 0.5)
+                   == CGRect(x: 86.25, y: 0, width: 67.5, height: 135)
+               && ArtworkURL.fillCrop(CGRect(x: 0, y: 0, width: 100, height: 200), aspect: 1)
+                   == CGRect(x: 0, y: 50, width: 100, height: 100),
+               "a title page's wash is the middle of its picture, in the screen's shape")
         var titled = extras
         titled.textlessPoster = nil
         titled.poster = TMDB.imageBase + "w780/p.jpg"

@@ -79,6 +79,11 @@ enum MetaCache {
         return decoded
     }
 
+    /// The entry and extras already in memory, without waiting: for a page's first frame.
+    static func peek(_ key: String) -> (entry: Entry?, extras: MetaExtras?) {
+        (memory[key], memory[key]?.extras ?? extrasOnly[key])
+    }
+
     static func store(_ key: String, _ entry: Entry) {
         remember(key, entry)
         let url = file(key)

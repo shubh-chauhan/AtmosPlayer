@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreImage
 
 /// Title page in the style of the TV app: a full-bleed backdrop that melts into a blurred
 /// wash of its own colours, the title's logo, Play and a row of actions, then episodes with
@@ -48,6 +49,27 @@ struct MetaDetailView: View {
     @State private var seasons: [Int] = []
     /// Episode ids in the addon's own order: what Stremio's watched field is indexed by.
     @State private var addonVideoIds: [String] = []
+    /// The details in memory at the start were fresh, so they aren't asked for again.
+    @State private var fresh = false
+    @State private var loaded = false
+    @State private var seasonPicked = false
+
+    init(ref: MetaRef) {
+        self.ref = ref
+        // Details already in memory (opened before, or warmed while its card was on screen):
+        // the page is whole in its first frame, so nothing re-lays out while it zooms open.
+        let saved = MetaResolver.inMemory(ref)
+        _extras = State(initialValue: saved.extras)
+        if let entry = saved.entry {
+            let ordered = EpisodeQueue.ordered(entry.meta.videos)
+            _meta = State(initialValue: entry.meta)
+            _loading = State(initialValue: false)
+            _orderedVideos = State(initialValue: ordered)
+            _seasons = State(initialValue: Self.seasons(in: ordered))
+            _addonVideoIds = State(initialValue: entry.meta.videos.map(\.id))
+            _fresh = State(initialValue: entry.isFresh())
+        }
+    }
 
     /// Landscape iPhone or iPad: the title block sits on the left over the backdrop.
     private var wide: Bool { verticalSize == .compact || horizontalSize == .regular }
@@ -227,7 +249,11 @@ struct MetaDetailView: View {
         .navigationTitle(showBar ? name : "")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .onAppear { onTop = true }
+        .onAppear {
+            onTop = true
+            // Details from memory: the season is set before the first frame, not mid-zoom.
+            if meta != nil, !seasonPicked { pickSeason() }
+        }
         .onDisappear { onTop = false; trailerMuted = true }
         .task(id: meta?.id) {
             if let meta, similar.isEmpty { similar = await SimilarTitles.find(for: meta) }
@@ -299,7 +325,8 @@ struct MetaDetailView: View {
                         // A fixed size, scaled on pull-down, so the video never re-lays out mid-gesture.
                         TrailerBackdrop(youtubeIds: MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []),
                                         active: onTop && !showBar && !starting && coordinator.current == nil,
-                                        muted: trailerMuted, delay: 0.5) { trailerShowing = $0 }
+                                        // Past the zoom: a new web player is built on the main thread.
+                                        muted: trailerMuted, delay: 0.9) { trailerShowing = $0 }
                             .frame(width: geo.size.width, height: height)
                             .scaleEffect((height + stretch) / max(height, 1), anchor: .bottom)
                     }
@@ -736,28 +763,21 @@ struct MetaDetailView: View {
         .padding(.horizontal, Device.margin)
     }
 
-    private func load() async {
-        guard meta == nil else { return }
-        loading = true
-        loadFailed = false
-        defer { loading = false }
-        // Cinemeta first (richest for IMDb titles), then your addons, TVmaze and IMDb.
-        guard let found = await MetaResolver.resolve(ref, addons: addons.addons) else {
-            if !Task.isCancelled { withAnimation { loadFailed = true } }
-            return
-        }
-        let ordered = EpisodeQueue.ordered(found.videos)
+    /// Season numbers in the order their episodes come.
+    private static func seasons(in ordered: [StremioMeta.Video]) -> [Int] {
         var seen: [Int] = []
         for video in ordered {
             if let s = video.season, !seen.contains(s) { seen.append(s) }
         }
-        orderedVideos = ordered
-        seasons = seen
-        addonVideoIds = found.videos.map(\.id)
-        if !addonVideoIds.isEmpty { watched.reconcile(metaId: ref.id, videoIds: addonVideoIds) }
-        withAnimation(.smooth(duration: 0.45)) { meta = found }
+        return seen
+    }
 
-        // Open on the season you were watching, otherwise the next one up.
+    /// Brings in Stremio's ✓ marks, then opens on the season you were watching, otherwise the
+    /// next one up.
+    private func pickSeason() {
+        seasonPicked = true
+        // Stremio's marks are indexed by the addon's episode list: only a current list reads them.
+        if loaded || fresh, !addonVideoIds.isEmpty { watched.reconcile(metaId: ref.id, videoIds: addonVideoIds) }
         if let latest = watch.entries.first(where: { $0.ref.metaId == ref.id }),
            let video = orderedVideos.first(where: { $0.id == latest.ref.videoId }),
            let s = video.season {
@@ -767,6 +787,36 @@ struct MetaDetailView: View {
         } else if let first = seasons.first {
             season = first
         }
+    }
+
+    private func load() async {
+        guard !loaded else { return }
+        let found: StremioMeta
+        if fresh, let meta {
+            found = meta
+        } else {
+            loading = meta == nil
+            loadFailed = false
+            // Cinemeta first (richest for IMDb titles), then your addons, TVmaze and IMDb.
+            let answer = await MetaResolver.resolve(ref, addons: addons.addons)
+            loading = false
+            guard let answer else {
+                if !Task.isCancelled, meta == nil { withAnimation { loadFailed = true } }
+                return
+            }
+            found = answer
+            let ordered = EpisodeQueue.ordered(found.videos)
+            orderedVideos = ordered
+            seasons = Self.seasons(in: ordered)
+            addonVideoIds = found.videos.map(\.id)
+            withAnimation(.smooth(duration: 0.45)) { meta = found }
+        }
+        loaded = true
+        if !seasonPicked {
+            pickSeason()
+        } else if !addonVideoIds.isEmpty {
+            watched.reconcile(metaId: ref.id, videoIds: addonVideoIds)
+        }
 
         // Fill what Cinemeta left out (synopsis, genres, cast, episode stills…) from the other
         // sources, after the page is already showing.
@@ -774,10 +824,7 @@ struct MetaDetailView: View {
               !Task.isCancelled else { return }
         if richer.videos.count != found.videos.count {
             let ordered = EpisodeQueue.ordered(richer.videos)
-            var seen: [Int] = []
-            for video in ordered {
-                if let s = video.season, !seen.contains(s) { seen.append(s) }
-            }
+            let seen = Self.seasons(in: ordered)
             orderedVideos = ordered
             seasons = seen
             // addonVideoIds stays the addon's own list: Stremio's watched field is indexed by it,
@@ -795,22 +842,58 @@ struct MetaDetailView: View {
 /// The page's backdrop, blurred into a wash of colour behind everything.
 private struct AmbientBackdrop: View {
     let url: String?
+    @State private var wash: UIImage?
+
+    private struct Key: Equatable {
+        let url: String?
+        let size: CGSize
+    }
 
     var body: some View {
-        ZStack {
-            Color.black
-            RemoteImage(url: url, maxPixel: 240, placeholderSymbol: "")
-                .scaleEffect(1.4)
-                .blur(radius: 60)
-                .opacity(0.55)
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0.2), location: 0),
-                .init(color: .black.opacity(0.6), location: 0.5),
-                .init(color: .black.opacity(0.92), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let wash {
+                    Image(uiImage: wash)
+                        .resizable()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .scaleEffect(1.4)
+                        .opacity(0.55)
+                        .transition(.opacity)
+                }
+                LinearGradient(stops: [
+                    .init(color: .black.opacity(0.2), location: 0),
+                    .init(color: .black.opacity(0.6), location: 0.5),
+                    .init(color: .black.opacity(0.92), location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .task(id: Key(url: url, size: geo.size)) {
+                let made = await Self.wash(url, size: geo.size)
+                if !Task.isCancelled, made !== wash { withAnimation(.easeOut(duration: 0.2)) { wash = made } }
+            }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+    }
+
+    private nonisolated(unsafe) static let context = CIContext()
+
+    /// The page's picture as it looks cropped to the screen, scaled 1.4× and blurred 60 pt, made
+    /// once off the main thread: a live blur that size was redrawn on every frame of the zoom
+    /// and of every scroll.
+    static func wash(_ url: String?, size: CGSize) async -> UIImage? {
+        guard size.width > 0, size.height > 0, let resolved = ArtworkURL.best(url, maxPixel: 240),
+              let image = await ImagePipeline.shared.image(resolved, maxPixel: 240) else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let cg = image.cgImage else { return nil }
+            let source = CIImage(cgImage: cg)
+            let crop = ArtworkURL.fillCrop(source.extent, aspect: size.width / size.height)
+            // 60 points on screen, in this picture's pixels once it's stretched to 1.4× the screen.
+            let sigma = 60 * crop.width / (1.4 * size.width)
+            let blurred = source.cropped(to: crop).applyingGaussianBlur(sigma: sigma)
+            guard let out = context.createCGImage(blurred, from: crop) else { return nil }
+            return UIImage(cgImage: out)
+        }.value
     }
 }
 

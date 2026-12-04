@@ -574,7 +574,9 @@ struct HeroCarousel: View {
     private let trailerInterval: Double = 28
 
     private var paused: Bool {
-        dragging || coordinator.current != nil || scenePhase != .active
+        // Also while a title page covers Home: a hidden page change is main-thread work that
+        // would land in the middle of that page's scrolling.
+        dragging || coordinator.current != nil || scenePhase != .active || !appeared
     }
 
     var body: some View {

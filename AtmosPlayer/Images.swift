@@ -114,7 +114,10 @@ actor ImagePipeline {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ] as CFDictionary
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        return UIImage(cgImage: cgImage)
+        // In the format the screen draws, made here: otherwise the first frame that shows it
+        // converts it on the main thread, a hitch mid-scroll or mid-zoom (worst for iPad heroes).
+        let image = UIImage(cgImage: cgImage)
+        return image.preparingForDisplay() ?? image
     }
 }
 
@@ -159,6 +162,19 @@ enum ArtworkURL {
     static func logo(forMetaId id: String?) -> String? {
         guard let id, id.hasPrefix("tt") else { return nil }
         return "https://images.metahub.space/logo/medium/\(id)/img"
+    }
+
+    /// The middle of a picture with a frame's shape (width / height): what filling the frame shows.
+    static func fillCrop(_ full: CGRect, aspect: CGFloat) -> CGRect {
+        var crop = full
+        if full.width / full.height > aspect {
+            crop.size.width = full.height * aspect
+            crop.origin.x = full.midX - crop.width / 2
+        } else {
+            crop.size.height = full.width / aspect
+            crop.origin.y = full.midY - crop.height / 2
+        }
+        return crop
     }
 
     static func best(_ raw: String?, maxPixel: Int) -> URL? {

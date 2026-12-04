@@ -495,6 +495,11 @@ enum MetaResolver {
         return ids?.isEmpty == false ? ids : nil
     }
 
+    /// A title's details and extras already in memory (opened before, or warmed by its card).
+    static func inMemory(_ ref: MetaRef) -> (entry: MetaCache.Entry?, extras: MetaExtras?) {
+        MetaCache.peek(key(ref))
+    }
+
     /// The hero picture decided for a title, if it has been: shown in the first frame.
     static func decidedHeroArt(_ ref: MetaRef, portrait: Bool) -> String? {
         heroMemo["\(key(ref))/\(portrait)"]
