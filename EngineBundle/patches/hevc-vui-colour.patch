@@ -1,24 +1,24 @@
 diff --git a/Sources/AetherEngine/Demuxer/Demuxer.swift b/Sources/AetherEngine/Demuxer/Demuxer.swift
-index 7472339..2c3ebb7 100644
+index d5b7244..bb93550 100644
 --- a/Sources/AetherEngine/Demuxer/Demuxer.swift
 +++ b/Sources/AetherEngine/Demuxer/Demuxer.swift
-@@ -828,6 +828,7 @@ public final class Demuxer: @unchecked Sendable {
+@@ -936,6 +936,7 @@ public final class Demuxer: @unchecked Sendable {
          refreshStreamTableLocked()
          accessLock.unlock()
          reportOpenStage(.streamsProbed)
 +        backfillColorFromParameterSets()
          promoteAlternativeTransferHLG()
          applyUntaggedVideoColor()
-     }
-@@ -1207,6 +1208,7 @@ public final class Demuxer: @unchecked Sendable {
+         applyStandardDefinitionColor()
+@@ -1378,6 +1379,7 @@ public final class Demuxer: @unchecked Sendable {
          // the cold-start state that only exists to serve them. Deliberately after probeStreams:
          // find_stream_info is where the trailing-index ping-pong lives, not avformat_open_input.
          avioProvider?.markOpenPhaseFinished()
 +        backfillColorFromParameterSets()
          promoteAlternativeTransferHLG()
          applyUntaggedVideoColor()
-     }
-@@ -1886,6 +1888,50 @@ public final class Demuxer: @unchecked Sendable {
+         applyStandardDefinitionColor()
+@@ -2126,6 +2128,50 @@ public final class Demuxer: @unchecked Sendable {
              : String(format: "0x%08X", tag)
      }
  
