@@ -1,0 +1,41 @@
+{
+  "name": "Atmos Player",
+  "identifier": "com.atmosplayer.source",
+  "subtitle": "Builds of Atmos Player",
+  "iconURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/icon.png",
+  "sourceURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/source.json",
+  "apps": [
+    {
+      "name": "Atmos Player",
+      "bundleIdentifier": "com.atmosplayer.app",
+      "developerName": "shubh-chauhan",
+      "subtitle": "Atmos and Dolby Vision player",
+      "localizedDescription": "Stremio streams with Dolby Atmos and Dolby Vision.",
+      "iconURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/icon.png",
+      "tintColor": "6B66FF",
+      "category": "entertainment",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.1.95",
+          "buildVersion": "95",
+          "date": "2026-12-11T12:36:53Z",
+          "localizedDescription": "Fix platform Movies/Series switch; Indian services and what's-new rows",
+          "downloadURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/AtmosPlayer-0.1.95.ipa",
+          "size": 14240180,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      },
+      "version": "0.1.95",
+      "versionDate": "2026-12-11T12:36:53Z",
+      "versionDescription": "Fix platform Movies/Series switch; Indian services and what's-new rows",
+      "downloadURL": "https://raw.githubusercontent.com/shubh-chauhan/AtmosPlayer/source/AtmosPlayer-0.1.95.ipa",
+      "size": 14240180
+    }
+  ],
+  "news": []
+}
