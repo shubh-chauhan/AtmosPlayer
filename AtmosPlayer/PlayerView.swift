@@ -317,7 +317,10 @@ struct PlayerView: View {
                 MagnifyGesture()
                     .onEnded { value in
                         guard !locked else { return }
-                        setFill(value.magnification > 1)
+                        let wanted = value.magnification > 1
+                        // A soft click as the picture snaps to fill or fit, only when it changes.
+                        if wanted != fill { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
+                        setFill(wanted)
                     }
             )
             // Swipe up / down: brightness on the left half, volume on the right.
@@ -349,6 +352,10 @@ struct PlayerView: View {
         guard let kind = swipeKind else { return }
         // A swipe across 60 % of the screen's height goes from 0 to full.
         let level = min(max(swipeStart - value.translation.height / (size.height * 0.6), 0), 1)
+        // A tick as the level reaches empty or full, like the system's own sliders.
+        if (level == 0 || level == 1), hud?.kind != kind || hud?.value != level {
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
+        }
         switch kind {
         case .brightness:
             DeviceLevels.shared.brightness = level
@@ -866,6 +873,8 @@ struct PlayerView: View {
             PlaybackRemote.shared.refresh()
         }
         if flash {
+            // Double-tap seek: a light tap felt under the finger, one per jump.
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.8)
             let previous = (seekFlash?.forward == (delta > 0)) ? (seekFlash?.seconds ?? 0) : 0
             let flashValue = SeekFlash(forward: delta > 0, seconds: previous + abs(delta))
             withAnimation(.easeOut(duration: 0.15)) { seekFlash = flashValue }
@@ -1274,6 +1283,12 @@ struct ScrubBar: View {
                         .onChanged { value in
                             guard engine.duration > 0 else { return }
                             let f = min(max(value.location.x / width, 0), 1)
+                            // Grabbing the bar, and reaching its start or end, can be felt.
+                            if !scrubbing {
+                                UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.7)
+                            } else if (f == 0 || f == 1), let previous = dragTime, previous != f * duration {
+                                UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
+                            }
                             dragTime = f * duration
                             if !scrubbing { scrubbing = true }
                             startStills()
