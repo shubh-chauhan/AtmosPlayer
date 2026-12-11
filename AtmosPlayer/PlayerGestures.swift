@@ -43,33 +43,45 @@ final class DeviceLevels {
     }
 }
 
-/// The screen brightness around the player. Opening the player remembers the phone's level; a
-/// level you swipe to in the player applies only while the player is on screen. Closing the
-/// player, switching apps, locking the phone or pulling down Control Center glides back to the
+/// The screen brightness around the player. The level you swipe to is the player's own: it is
+/// kept for every later video (saved across launches) but only ever applies while the player is
+/// on screen. Opening the player remembers the phone's level and glides to the player's; closing
+/// it, switching apps, locking the phone or pulling down Control Center goes back to the
 /// phone's level, and coming back glides to the player's again. If the level was changed while
 /// away (Control Center, Settings), that becomes the one to return to.
 @MainActor
 final class PlayerBrightness {
     static let shared = PlayerBrightness()
+    private static let key = "player.brightness"
 
-    /// The phone's own level, to go back to.
+    /// The phone's own level, to go back to (nil while no player is open).
     private var phone: Double?
-    /// The level swiped to in the player (nil until you swipe).
-    private var player: Double?
+    /// The level swiped to in the player (nil until you ever swipe).
+    private var player: Double? = UserDefaults.standard.object(forKey: key) as? Double {
+        didSet { UserDefaults.standard.set(player, forKey: Self.key) }
+    }
     /// What this put the screen at last, to tell a change made elsewhere from one made here.
     private var lastSet: Double?
+    /// Where a running glide is heading: the screen's real level once it lands.
+    private var target: Double?
     private var glide: Task<Void, Never>?
 
     /// The player opened.
     func enter() {
-        phone = DeviceLevels.shared.brightness
-        player = nil
-        lastSet = nil
+        // Already open: another title replaced the one playing. The screen is at the player's
+        // level, so reading it now would lose the phone's.
+        if phone == nil {
+            // Opened again while the last close was still gliding back: the phone's level is
+            // where that glide was heading, not the halfway point.
+            phone = target ?? DeviceLevels.shared.brightness
+        }
+        if let player { set(player) }
     }
 
     /// A brightness swipe in the player (it already set the screen).
     func swiped(to level: Double) {
         glide?.cancel()
+        target = nil
         player = level
         lastSet = level
     }
@@ -79,6 +91,7 @@ final class PlayerBrightness {
         guard player != nil, let phone else { return }
         // Straight away: there's no time for a glide once the app has gone.
         glide?.cancel()
+        target = nil
         DeviceLevels.shared.brightness = phone
         lastSet = phone
     }
@@ -96,28 +109,29 @@ final class PlayerBrightness {
     func leave() {
         defer {
             phone = nil
-            player = nil
             lastSet = nil
         }
-        guard player != nil, let phone else { return }
+        guard let phone else { return }
         set(phone)
     }
 
-    /// Moves the screen to `target` over a fraction of a second instead of jumping.
-    private func set(_ target: Double) {
+    /// Moves the screen to `level` over a fraction of a second instead of jumping.
+    private func set(_ level: Double) {
         glide?.cancel()
-        lastSet = target
+        lastSet = level
         let start = DeviceLevels.shared.brightness
-        guard abs(start - target) > 0.01 else { return }
+        guard abs(start - level) > 0.01 else { target = nil; return }
+        target = level
         glide = Task { @MainActor in
             let steps = 14
             for step in 1...steps {
                 guard !Task.isCancelled else { return }
                 let t = Double(step) / Double(steps)
                 let eased = t * t * (3 - 2 * t)
-                DeviceLevels.shared.brightness = start + (target - start) * eased
+                DeviceLevels.shared.brightness = start + (level - start) * eased
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
+            self.target = nil
         }
     }
 }

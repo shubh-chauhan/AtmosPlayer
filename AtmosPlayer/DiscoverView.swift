@@ -122,14 +122,59 @@ struct LogoImage: View {
             }
         }
         .task(id: url) {
-            if let hit = ImagePipeline.shared.cached(url, maxPixel: 800) {
+            if let hit = Self.trimmed.object(forKey: url as NSURL) {
                 image = hit
                 return
             }
-            let loaded = await ImagePipeline.shared.image(url, maxPixel: 800)
+            guard let loaded = await ImagePipeline.shared.image(url, maxPixel: 800) else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            let trimmed = await Task.detached(priority: .userInitiated) { Self.trim(loaded) }.value
+            Self.trimmed.setObject(trimmed, forKey: url as NSURL)
             guard !Task.isCancelled else { return }
-            if loaded == nil { failed = true } else { withAnimation { image = loaded } }
+            withAnimation { image = trimmed }
         }
+    }
+
+    private nonisolated(unsafe) static let trimmed = NSCache<NSURL, UIImage>()
+
+    /// The logo without the empty margins some artwork has baked in (Dune's has 16 % on each
+    /// side), so it sits exactly where the layout puts it: flush left on iPad, centred on iPhone.
+    nonisolated static func trim(_ image: UIImage) -> UIImage {
+        guard let crop = opaqueBounds(image), let cg = image.cgImage?.cropping(to: crop) else { return image }
+        let trimmed = UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
+        return trimmed.preparingForDisplay() ?? trimmed
+    }
+
+    /// The box around the pixels you can see (alpha above ~3 %), or nil when there's nothing to cut.
+    nonisolated static func opaqueBounds(_ image: UIImage) -> CGRect? {
+        guard let cg = image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 2, h > 2 else { return nil }
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            let row = y * w
+            for x in 0..<w where alpha[row + x] > 8 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        // Already tight (or fully opaque art): keep the original.
+        return box.width >= CGFloat(w) - 2 && box.height >= CGFloat(h) - 2 ? nil : box
     }
 }
 

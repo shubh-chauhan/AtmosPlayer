@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 
 /// Checks for pure logic, run by CI: `simctl launch --console-pty … -selfCheck YES` prints
 /// SELFCHECK PASS or a FAIL line per broken check, then the app quits.
@@ -170,6 +171,16 @@ enum SelfCheck {
                && ArtworkURL.fillCrop(CGRect(x: 0, y: 0, width: 100, height: 200), aspect: 1)
                    == CGRect(x: 0, y: 50, width: 100, height: 100),
                "a title page's wash is the middle of its picture, in the screen's shape")
+        // A 100x40 logo with ink only at x 30..69, y 10..29: the empty margins are cut.
+        let padded = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 40),
+                                             format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; f.opaque = false; return f }())
+            .image { _ in UIColor.white.setFill(); UIRectFill(CGRect(x: 30, y: 10, width: 40, height: 20)) }
+        let solid = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10),
+                                            format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
+            .image { _ in UIColor.red.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 10, height: 10)) }
+        expect(LogoImage.opaqueBounds(padded) == CGRect(x: 30, y: 10, width: 40, height: 20)
+               && LogoImage.opaqueBounds(solid) == nil,
+               "a logo's empty margins are trimmed, so it sits where the layout puts it")
         var titled = extras
         titled.textlessPoster = nil
         titled.poster = TMDB.imageBase + "w780/p.jpg"
