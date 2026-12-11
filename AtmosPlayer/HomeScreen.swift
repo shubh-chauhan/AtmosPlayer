@@ -1066,6 +1066,9 @@ struct CatalogGridScreen: View {
     /// Genre pages can sort by popularity or rating; "New" and year lists cannot.
     private var sortable: Bool { route.catalogId == "top" || route.catalogId == "imdbRating" }
 
+    /// A streaming service's page: its movies or series, popular or newest.
+    private var platformPage: Bool { route.catalogId == "popular" && route.source != nil }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -1080,6 +1083,12 @@ struct CatalogGridScreen: View {
                     Picker("Sort", selection: $catalog) {
                         Text("Popular").tag("top")
                         Text("Top Rated").tag("imdbRating")
+                    }
+                    .pickerStyle(.segmented)
+                } else if platformPage {
+                    Picker("Sort", selection: $catalog) {
+                        Text("Popular").tag("popular")
+                        Text("New").tag("new")
                     }
                     .pickerStyle(.segmented)
                 }
@@ -1141,7 +1150,10 @@ struct CatalogGridScreen: View {
             // A platform page switches between its movies and its series.
             var source = routed
             if route.allowsTypeSwitch, case let .tmdbDiscover(_, query) = routed {
-                source = .tmdbDiscover(kind: wanted == "series" ? "tv" : "movie", query: query)
+                let kind = wanted == "series" ? "tv" : "movie"
+                var query = query
+                if list == "new" { query.merge(StreamingPlatform.newest(kind)) { _, new in new } }
+                source = .tmdbDiscover(kind: kind, query: query)
             }
             page = await source.load(after: offset, addons: addons.addons)
             step = source.needsTMDB ? 20 : page.count

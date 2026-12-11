@@ -264,6 +264,24 @@ enum SelfCheck {
         } else {
             expect(false, "a source encodes and decodes")
         }
+        // A platform's movies and series: long keys that differ only near the start.
+        let netflix = StreamingPlatform.all[0]
+        let movies = netflix.onService("movie"), series = netflix.onService("tv")
+        expect(CatalogCache.file(movies.cacheKey) != CatalogCache.file(series.cacheKey),
+               "a platform's movies and series are saved apart")
+        let mixed = CatalogSource.mix([movies, series])
+        if let data = try? JSONEncoder().encode(mixed), let back = try? JSONDecoder().decode(CatalogSource.self, from: data) {
+            expect(back == mixed, "a mixed row saves and reads back")
+        } else {
+            expect(false, "a mixed row encodes and decodes")
+        }
+        let a = preview("a"), b = preview("b"), c = preview("c")
+        expect(CatalogSource.weave([[a, b], [c, a]]).map(\.id) == ["a", "c", "b"],
+               "a mixed row takes one from each list in turn, each title once")
+        expect(StreamingPlatform.here("IN").map(\.id).contains("jiohotstar")
+               && !StreamingPlatform.here("IN").map(\.id).contains("hulu")
+               && !StreamingPlatform.here("US").map(\.id).contains("zee5"),
+               "streaming services are the ones that operate where you are")
 
         expect(TMDBGenres.names([10765, 878], tv: true) == ["Sci-Fi", "Fantasy"], "TMDB genres in Cinemeta's names")
         expect(TMDBGenres.names([878], tv: false) == ["Sci-Fi"], "Science Fiction is Sci-Fi")

@@ -209,21 +209,60 @@ final class HomeFeed: ObservableObject {
         return .tmdbDiscover(kind: kind, query: query)
     }
 
-    static var tmdbTopSpecs: [Spec] {
+    /// "New on …" rows for the services that operate where you are: the first three near the
+    /// top of Home, the rest further down.
+    private static func newOn(_ platforms: ArraySlice<StreamingPlatform>, hero: Bool) -> [Spec] {
+        platforms.map { platform in
+            Spec(id: "new-on-\(platform.id)", title: "New on \(platform.name)", style: .wide,
+                 source: platform.whatsNew, hero: hero)
+        }
+    }
+
+    /// What's new in Indian cinema and TV: Hindi first, then the South's industries.
+    private static var indianSpecs: [Spec] {
         [
-            Spec(id: "trending", title: "Trending Worldwide", style: .wide, source: .tmdbTrending(media: "all", window: "week"), hero: true),
-            Spec(id: "top-movies", title: "Top 10 Movies Today", style: .ranked, source: .cinemeta(type: "movie", id: "top", genre: nil), hero: true),
-            Spec(id: "top-series", title: "Top 10 Series Today", style: .ranked, source: .cinemeta(type: "series", id: "top", genre: nil), hero: true),
-            Spec(id: "popular-movies", title: "Popular Movies", style: .poster, source: .tmdbList(kind: "movie", list: "popular")),
-            Spec(id: "popular-series", title: "Popular Series", style: .poster, source: .tmdbList(kind: "tv", list: "popular")),
-            // Hindi cinema: Cinemeta's lists are mostly Hollywood, so these come from TMDB by language.
+            Spec(id: "bollywood-new", title: "New Hindi Releases", style: .wide,
+                 source: discover("movie", ["with_original_language": "hi", "vote_count.gte": "3",
+                                            "primary_release_date.gte": Self.monthsAgo(8),
+                                            "primary_release_date.lte": Self.today]), hero: true),
+            Spec(id: "hindi-series-new", title: "New Hindi Series & Seasons", style: .poster,
+                 source: discover("tv", ["with_original_language": "hi", "vote_count.gte": "2",
+                                         "air_date.gte": Self.monthsAgo(3), "air_date.lte": Self.today])),
             Spec(id: "bollywood-hits", title: "Bollywood Hits", style: .wide,
                  source: discover("movie", ["with_original_language": "hi", "vote_count.gte": "40",
                                             "primary_release_date.gte": Self.yearsAgo(4)]), hero: true),
-            Spec(id: "bollywood-new", title: "New Hindi Releases", style: .poster,
-                 source: discover("movie", ["with_original_language": "hi", "vote_count.gte": "3",
+            Spec(id: "south-new", title: "New from the South", style: .poster,
+                 source: discover("movie", ["with_original_language": "ta|te|ml|kn", "vote_count.gte": "5",
                                             "primary_release_date.gte": Self.monthsAgo(8),
                                             "primary_release_date.lte": Self.today])),
+        ]
+    }
+
+    /// What's new from Hollywood and the English-speaking world.
+    private static var hollywoodSpecs: [Spec] {
+        [
+            Spec(id: "hollywood-new", title: "New Hollywood Releases", style: .wide,
+                 source: discover("movie", ["with_original_language": "en", "vote_count.gte": "30",
+                                            "primary_release_date.gte": Self.monthsAgo(4),
+                                            "primary_release_date.lte": Self.today]), hero: true),
+            Spec(id: "english-series-new", title: "New English Series & Seasons", style: .poster,
+                 source: discover("tv", ["with_original_language": "en", "vote_count.gte": "20",
+                                         "air_date.gte": Self.monthsAgo(2), "air_date.lte": Self.today])),
+        ]
+    }
+
+    static var tmdbTopSpecs: [Spec] {
+        let platforms = StreamingPlatform.here()
+        // Where you are decides which comes first: in India, Indian titles lead.
+        let local = TMDB.region == "IN" ? indianSpecs + hollywoodSpecs : hollywoodSpecs + indianSpecs
+        return [
+            Spec(id: "trending", title: "Trending Worldwide", style: .wide, source: .tmdbTrending(media: "all", window: "week"), hero: true),
+        ] + newOn(platforms.prefix(3), hero: true) + [
+            Spec(id: "top-movies", title: "Top 10 Movies Today", style: .ranked, source: .cinemeta(type: "movie", id: "top", genre: nil), hero: true),
+            Spec(id: "top-series", title: "Top 10 Series Today", style: .ranked, source: .cinemeta(type: "series", id: "top", genre: nil), hero: true),
+        ] + local + [
+            Spec(id: "popular-movies", title: "Popular Movies", style: .poster, source: .tmdbList(kind: "movie", list: "popular")),
+            Spec(id: "popular-series", title: "Popular Series", style: .poster, source: .tmdbList(kind: "tv", list: "popular")),
         ]
     }
 
@@ -253,9 +292,13 @@ final class HomeFeed: ObservableObject {
                  source: discover("movie", ["primary_release_date.gte": today, "sort_by": "popularity.desc",
                                             "vote_count.gte": "0", "with_release_type": "2|3"])),
         ]
-        list += StreamingPlatform.all.prefix(4).map { platform in
-            Spec(id: "originals-\(platform.id)", title: "\(platform.name) Originals", style: .poster, source: platform.originals)
-        }
+        let platforms = StreamingPlatform.here()
+        list += newOn(platforms.dropFirst(3), hero: false)
+        list += platforms.compactMap { platform in
+            platform.originals.map {
+                Spec(id: "originals-\(platform.id)", title: "\(platform.name) Originals", style: .poster, source: $0)
+            }
+        }.prefix(4)
         list += [
             Spec(id: "g-scifi", title: "Sci-Fi & Fantasy", style: .poster, source: discover("movie", ["with_genres": "878|14"])),
             Spec(id: "g-crime", title: "Crime & Thriller", style: .poster, source: discover("movie", ["with_genres": "80|53"])),

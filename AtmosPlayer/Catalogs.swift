@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - Catalog sources
 //
@@ -19,6 +20,9 @@ enum CatalogSource: Codable, Hashable {
     case tmdbList(kind: String, list: String)
     /// TMDB discover with its own query (genres, countries, languages, votes, providers…).
     case tmdbDiscover(kind: String, query: [String: String])
+    /// Several lists woven together, one title from each in turn (a service's new movies and
+    /// new series in one row, the way streaming apps show "New on …").
+    case mix([CatalogSource])
 
     var isCinemeta: Bool {
         if case .cinemeta = self { return true }
@@ -28,6 +32,7 @@ enum CatalogSource: Codable, Hashable {
     var needsTMDB: Bool {
         switch self {
         case .cinemeta, .addon: return false
+        case let .mix(parts): return parts.allSatisfy(\.needsTMDB)
         default: return true
         }
     }
@@ -40,6 +45,7 @@ enum CatalogSource: Codable, Hashable {
         case .tmdbList(_, let list): return list == "now_playing" || list == "airing_today" ? 3 * 3600 : 6 * 3600
         case .tmdbDiscover: return 12 * 3600
         case .cinemeta, .addon: return 30 * 60
+        case let .mix(parts): return parts.map(\.ttl).min() ?? 3600
         }
     }
 
@@ -52,6 +58,7 @@ enum CatalogSource: Codable, Hashable {
         case let .tmdbList(kind, list): return "tmdb/list/\(kind)/\(list)"
         case let .tmdbDiscover(kind, query):
             return "tmdb/discover/\(kind)/" + query.keys.sorted().map { "\($0)=\(query[$0] ?? "")" }.joined(separator: "&")
+        case let .mix(parts): return "mix/" + parts.map(\.cacheKey).joined(separator: "+")
         }
     }
 
@@ -85,9 +92,28 @@ enum CatalogSource: Codable, Hashable {
             items = await TMDBCatalog.page("/\(kind)/\(list)", [:], page: count / 20 + 1, kind: kind)
         case let .tmdbDiscover(kind, query):
             items = await TMDBCatalog.page("/discover/\(kind)", query, page: count / 20 + 1, kind: kind)
+        case let .mix(parts):
+            // Each part pages on its own (same offset: TMDB pages are 20 long whatever was kept).
+            var lists: [[MetaPreview]] = []
+            for part in parts { lists.append(await part.load(after: count, addons: addons)) }
+            items = Self.weave(lists)
         }
         if count == 0, !items.isEmpty { CatalogCache.save(cacheKey, items) }
         return items
+    }
+}
+
+extension CatalogSource {
+    /// One from each list in turn, each title once.
+    static func weave(_ lists: [[MetaPreview]]) -> [MetaPreview] {
+        var out: [MetaPreview] = []
+        var seen = Set<String>()
+        for index in 0..<(lists.map(\.count).max() ?? 0) {
+            for list in lists where index < list.count && seen.insert(list[index].id).inserted {
+                out.append(list[index])
+            }
+        }
+        return out
     }
 }
 
@@ -102,15 +128,17 @@ enum CatalogCache {
 
     private static let folder: URL = {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("catalogs-v1", isDirectory: true)
+            .appendingPathComponent("catalogs-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }()
 
-    private static func file(_ key: String) -> URL {
-        let name = Data(key.utf8).base64EncodedString()
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
-        return folder.appendingPathComponent(String(name.suffix(150)) + ".json")
+    /// A hash of the whole key. (v1 kept the last 150 characters of the key's base64, so two
+    /// long keys differing only near the start - a platform's movies and its series - shared a
+    /// file, and switching to Series showed the saved Movies.)
+    static func file(_ key: String) -> URL {
+        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return folder.appendingPathComponent(name + ".json")
     }
 
     static func load(_ key: String) -> Saved? {
