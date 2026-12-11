@@ -34,6 +34,12 @@ enum TrailerPreviews {
     static let origin: String = "https://" + (Bundle.main.bundleIdentifier ?? "com.atmosplayer.app").lowercased()
 }
 
+extension EnvironmentValues {
+    /// False while another tab is selected. TabView keeps hidden tabs alive and doesn't reliably
+    /// call onDisappear, so without this a preview kept playing behind the other tab.
+    @Entry var tabShown = true
+}
+
 /// Players for trailers that have already started, paused and kept loaded, newest last.
 @MainActor
 final class TrailerPool {
@@ -108,6 +114,7 @@ struct TrailerBackdrop: View {
 
     @AppStorage(TrailerPreviews.key) private var enabled = true
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.tabShown) private var tabShown
     @State private var armed = false
     @State private var showing = false
     /// The video is moving (reported by the player).
@@ -127,7 +134,7 @@ struct TrailerBackdrop: View {
     }
 
     private var wanted: Bool {
-        youtubeId != nil && active && enabled && scenePhase == .active && TrailerPreviews.allowed
+        youtubeId != nil && active && tabShown && enabled && scenePhase == .active && TrailerPreviews.allowed
     }
 
     private struct Key: Equatable {

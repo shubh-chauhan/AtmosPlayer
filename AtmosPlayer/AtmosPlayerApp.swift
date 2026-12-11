@@ -175,18 +175,23 @@ struct RootView: View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "play.tv.fill", value: 0) {
                 HomeScreen().environment(\.horizontalSizeClass, horizontalSize)
+                    .environment(\.tabShown, tab == 0)
             }
             Tab("Links", systemImage: "link", value: 1) {
                 HomeView().environment(\.horizontalSizeClass, horizontalSize)
+                    .environment(\.tabShown, tab == 1)
             }
             Tab("Stremio", systemImage: "puzzlepiece.extension.fill", value: 2) {
                 AddonsView().environment(\.horizontalSizeClass, horizontalSize)
+                    .environment(\.tabShown, tab == 2)
             }
             Tab("Settings", systemImage: "gearshape.fill", value: 4) {
                 AppSettingsView().environment(\.horizontalSizeClass, horizontalSize)
+                    .environment(\.tabShown, tab == 4)
             }
             Tab(value: 3, role: .search) {
                 SearchScreen().environment(\.horizontalSizeClass, horizontalSize)
+                    .environment(\.tabShown, tab == 3)
             }
         }
         // iPad: the tab bar at the bottom like on iPhone, in both orientations (iPadOS puts a
