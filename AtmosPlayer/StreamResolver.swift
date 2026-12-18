@@ -14,8 +14,11 @@ enum StreamResolver {
         let selected = StreamFilterStore.decode(UserDefaults.standard.string(forKey: StreamFilterStore.key) ?? "")
         // The best stream (your filters) from the first addon that has one, if the release doesn't match.
         var fallback: (stream: StremioStream, addonId: String)?
-        for addon in sources {
-            guard let streams = try? await StremioClient.streams(addon, type: next.type, id: next.videoId) else { continue }
+        // All addons at once (10 s at most), not one after another: one slow addon used to
+        // hold "Finding stream" for up to 25 s each.
+        let found = await QuickPlay.ask(sources, for: next)
+        for (index, addon) in sources.enumerated() {
+            guard let streams = found[index] else { continue }
             let playable = streams.filter { $0.playableURL != nil }
             if fallback == nil, let best = QuickPlay.pickBest([playable], selected: selected)?.stream {
                 fallback = (best, addon.id)

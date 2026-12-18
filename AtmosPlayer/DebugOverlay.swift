@@ -142,7 +142,7 @@ struct PlayerStartupView: View {
                 TitleArt(logo: logo, name: title, maxHeight: 120)
                     .frame(maxWidth: 420, maxHeight: 120)
                     .shadow(color: .black.opacity(0.5), radius: 16)
-                    .scaleEffect(pulse ? 1 : 0.95)
+                    .scaleEffect(pulse || UIAccessibility.isReduceMotionEnabled ? 1 : 0.95)
                     .opacity(pulse ? 1 : 0.55)
                     .animation(.easeInOut(duration: 1.3).repeatForever(autoreverses: true), value: pulse)
                 if let subtitle {
@@ -195,6 +195,7 @@ struct PlayerStartupView: View {
                     }
                     .foregroundStyle(.white)
                     .glass(Circle(), interactive: true)
+                    .accessibilityLabel("Close")
                     Spacer()
                 }
                 Spacer()
@@ -204,7 +205,7 @@ struct PlayerStartupView: View {
         }
         .onAppear {
             pulse = true
-            drift = true
+            drift = !UIAccessibility.isReduceMotionEnabled
         }
     }
 }

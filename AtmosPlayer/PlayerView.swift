@@ -195,6 +195,8 @@ struct PlayerView: View {
                 }
             }
             .coordinateSpace(.named(SubtitleOverlay.space))
+            .sensoryFeedback(.impact(weight: .medium), trigger: locked)
+            .sensoryFeedback(.error, trigger: loadError) { _, new in new != nil }
             .animation(.easeInOut(duration: 0.35), value: starting)
             .animation(.spring(response: 0.35, dampingFraction: 0.9), value: sidePanel)
         }
@@ -209,6 +211,8 @@ struct PlayerView: View {
         }
         .onAppear {
             status.attach(engine)
+            // Another title replacing this one (widget, Siri, a link) saves this one's place first.
+            coordinator.saveCurrent = { recordProgress(push: true) }
             PlayerBrightness.shared.enter()
             UIApplication.shared.isIdleTimerDisabled = true
             // iPad plays in whichever way it is held; iPhone turns to landscape.
@@ -227,6 +231,7 @@ struct PlayerView: View {
             // Replaced by another title (the widget, Siri or a link while this one was open): the
             // engine, screen and orientation now belong to the new player, so they're left alone.
             guard coordinator.current == nil else { return }
+            coordinator.saveCurrent = nil
             recordProgress(push: true)
             PlayerBrightness.shared.leave()
             pip.stop()
@@ -335,6 +340,12 @@ struct PlayerView: View {
             } onPressingChanged: { pressing in
                 if !pressing { endBoost() }
             }
+            .accessibilityElement()
+            .accessibilityLabel("Video")
+            .accessibilityHint("Shows or hides the controls")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { toggleControls() }
+            .accessibilityAction(.magicTap) { togglePlayback() }
     }
 
     private func swipeChanged(_ value: DragGesture.Value, size: CGSize) {
@@ -401,7 +412,9 @@ struct PlayerView: View {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, engine.state == .playing, !scrubbing, sidePanel == nil, !menuHeld else { return }
+            // VoiceOver can't tap the bare video to bring hidden controls back, so they stay up.
+            guard !Task.isCancelled, engine.state == .playing, !scrubbing, sidePanel == nil, !menuHeld,
+                  !UIAccessibility.isVoiceOverRunning else { return }
             withAnimation(.easeInOut(duration: 0.35)) { showControls = false }
         }
     }
@@ -455,15 +468,15 @@ struct PlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            GlassIconButton(symbol: "xmark") { close() }
+            GlassIconButton(symbol: "xmark", label: "Close") { close() }
             if pip.isPossible {
-                GlassIconButton(symbol: pip.isActive ? "pip.exit" : "pip.enter") { pip.toggle(); interacted() }
+                GlassIconButton(symbol: pip.isActive ? "pip.exit" : "pip.enter", label: "Picture in Picture") { pip.toggle(); interacted() }
             }
             Spacer()
             AirPlayButton()
                 .frame(width: 44, height: 44)
                 .glass(Circle(), interactive: true)
-            GlassIconButton(symbol: "lock.open.fill") {
+            GlassIconButton(symbol: "lock.open.fill", label: "Lock Controls") {
                 withAnimation { locked = true }
                 scheduleHide()
             }
@@ -506,6 +519,7 @@ struct PlayerView: View {
                     .frame(width: 64 * k, height: 64 * k)
                     .contentShape(Circle())
             }
+            .accessibilityLabel("Skip back \(Int(skipSeconds)) seconds")
             Button(action: togglePlayback) {
                 Image(systemName: showsPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 54 * k, weight: .regular))
@@ -525,6 +539,7 @@ struct PlayerView: View {
                     .frame(width: 64 * k, height: 64 * k)
                     .contentShape(Circle())
             }
+            .accessibilityLabel("Skip forward \(Int(skipSeconds)) seconds")
         }
         .buttonStyle(PressScaleButtonStyle())
         .shadow(color: .black.opacity(0.4), radius: 12)
@@ -547,14 +562,21 @@ struct PlayerView: View {
                             .font(bigScreen ? .title2.weight(.bold) : .title3.weight(.bold))
                             .lineLimit(1)
                         if let badge = status.formatBadge {
-                            Text(badge.text)
-                                .font(.caption2.weight(.heavy))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .foregroundStyle(badge.warning ? Color.black : Color.white)
-                                .background(badge.warning ? Color.orange : Color.white.opacity(0.18),
-                                            in: RoundedRectangle(cornerRadius: 4))
-                                .onTapGesture { openPanel(.details) }
+                            Button { openPanel(.details) } label: {
+                                Text(badge.text)
+                                    .font(.caption2.weight(.heavy))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .foregroundStyle(badge.warning ? Color.black : Color.white)
+                                    .background(badge.warning ? Color.orange : Color.white.opacity(0.18),
+                                                in: RoundedRectangle(cornerRadius: 4))
+                                    // Looks the same; the touch area is a full 44 points.
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, -12)
+                            .accessibilityLabel("\(badge.text), stream details")
                         }
                     }
                 }
@@ -563,7 +585,7 @@ struct PlayerView: View {
                     speedMenu
                     audioSubtitleMenu
                     if !item.queue.isEmpty {
-                        GlassIconButton(symbol: "forward.end.fill") { Task { await playNext() } }
+                        GlassIconButton(symbol: "forward.end.fill", label: "Next Episode") { Task { await playNext() } }
                             .disabled(nextState == .resolving)
                     }
                     moreMenu
@@ -586,7 +608,7 @@ struct PlayerView: View {
     }
 
     private var audioSubtitleMenu: some View {
-        GlassIconButton(symbol: "text.bubble") { openPanel(.tracks) }
+        GlassIconButton(symbol: "text.bubble", label: "Audio & Subtitles") { openPanel(.tracks) }
     }
 
     private var moreMenu: some View {
@@ -781,6 +803,11 @@ struct PlayerView: View {
         } catch is CancellationError {
             // A newer load replaced this one; not a failure.
         } catch {
+            // A remembered link that won't open is forgotten, so the next Play offers the
+            // stream list instead of the same dead link.
+            if !hasStarted, item.stream != nil, let title = item.watch?.metaId {
+                LastStreamStore.shared.forget(title)
+            }
             loadError = "Could not play this stream.\n\(error.localizedDescription)"
         }
     }
@@ -805,7 +832,9 @@ struct PlayerView: View {
     /// app kill loses little.
     private func saveWhilePlaying() async {
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            // Cancelled (the next episode took over): `item` is already the new one while the
+            // clock is still the old one's, so a save here would mark the new episode watched.
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
             if engine.state == .playing { recordProgress(push: false) }
         }
     }
@@ -956,6 +985,8 @@ struct SeekFlash: Equatable {
 /// A round glass button with a symbol, the player's standard control.
 struct GlassIconButton: View {
     let symbol: String
+    /// What VoiceOver says (the symbol's own name is often wrong: an open lock that locks).
+    let label: String
     let action: () -> Void
 
     var body: some View {
@@ -968,6 +999,7 @@ struct GlassIconButton: View {
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.92))
         .foregroundStyle(.white)
+        .accessibilityLabel(label)
     }
 }
 
@@ -1085,7 +1117,8 @@ struct SkipSegmentOverlay: View {
             }
         }
         .padding(.trailing, 24)
-        .padding(.bottom, lifted ? 138 : 36)
+        // iPad's bottom controls are taller.
+        .padding(.bottom, lifted ? (Device.isPad ? 170 : 138) : 36)
         .animation(.easeInOut(duration: 0.25), value: current)
         .animation(.easeInOut(duration: 0.2), value: lifted)
     }
@@ -1142,7 +1175,7 @@ struct UpNextOverlay: View {
                     }
                 }
                 .padding(.horizontal, 24)
-                .padding(.bottom, lifted ? 130 : 30)
+                .padding(.bottom, lifted ? (Device.isPad ? 162 : 130) : 30)
                 .animation(.easeInOut(duration: 0.25), value: lifted)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -1174,7 +1207,8 @@ struct UpNextCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("UP NEXT").font(.caption2.weight(.bold)).foregroundStyle(.white.opacity(0.6))
                 Text(next.episodeLabel ?? next.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                HStack(spacing: 8) {
+                // Opposite choices on a timer: far enough apart that a miss doesn't pick the other.
+                HStack(spacing: 12) {
                     Button(action: onPlay) {
                         Group {
                             switch state {
@@ -1187,6 +1221,8 @@ struct UpNextCard: View {
                         .padding(.horizontal, 14).padding(.vertical, 7)
                         .background(.white, in: Capsule())
                         .foregroundStyle(.black)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .disabled(state == .resolving)
                     if case .countdown = state {
@@ -1194,6 +1230,8 @@ struct UpNextCard: View {
                             Text("Cancel")
                                 .padding(.horizontal, 14).padding(.vertical, 7)
                                 .glass(Capsule(), interactive: true)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -1210,12 +1248,11 @@ struct UpNextCard: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .foregroundStyle(.white.opacity(0.75))
-                .padding(8)
                 .accessibilityLabel("Hide Up Next")
             }
         }
@@ -1276,6 +1313,13 @@ struct ScrubBar: View {
                 .clipShape(Capsule())
                 .frame(height: 30)
                 .contentShape(Rectangle())
+                .accessibilityElement()
+                .accessibilityLabel("Position")
+                .accessibilityValue("\(formatTime(shownTime)) of \(formatTime(engine.duration))")
+                .accessibilityAdjustableAction { direction in
+                    let step: Double = direction == .increment ? 10 : -10
+                    Task { await engine.seek(to: min(max(clock.currentTime + step, 0), engine.duration)) }
+                }
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: scrubbing)
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -1338,8 +1382,13 @@ struct ScrubBar: View {
                     showRemaining.toggle()
                 } label: {
                     Text(showRemaining ? "-\(formatTime(max(duration - shownTime, 0)))" : formatTime(engine.duration))
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -14)
+                .accessibilityLabel(showRemaining ? "Time left" : "Duration")
+                .accessibilityValue(showRemaining ? formatTime(max(duration - shownTime, 0)) : formatTime(engine.duration))
             }
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.8))
@@ -1678,7 +1727,7 @@ struct SpeedMenuButton: View, Equatable {
                         .frame(width: 44, height: 44)
                 } else {
                     Text(label(speed))
-                        .font(.system(size: 15, weight: .bold).monospacedDigit())
+                        .font(.subheadline.bold().monospacedDigit())
                         .frame(minWidth: 44, minHeight: 44)
                         .padding(.horizontal, 4)
                 }
@@ -1686,6 +1735,8 @@ struct SpeedMenuButton: View, Equatable {
             .contentShape(Capsule())
             .glass(Capsule(), interactive: true)
         }
+        .accessibilityLabel("Playback Speed")
+        .accessibilityValue(label(speed))
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
     }
 }
@@ -1745,6 +1796,7 @@ struct MoreMenuButton: View, Equatable {
                 .contentShape(Circle())
                 .glass(Circle(), interactive: true)
         }
+        .accessibilityLabel("More")
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
     }
 }

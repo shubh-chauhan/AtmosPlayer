@@ -22,7 +22,9 @@ enum TrailerPreviews {
 
     /// Off in Low Power Mode, and in the CI screenshots (except the one that tests them).
     static var allowed: Bool {
-        !ProcessInfo.processInfo.isLowPowerModeEnabled && (PreviewMode.screen == nil || diagnosing)
+        // Honours Settings > Accessibility > Motion > Auto-Play Video Previews.
+        !ProcessInfo.processInfo.isLowPowerModeEnabled && UIAccessibility.isVideoAutoplayEnabled
+            && (PreviewMode.screen == nil || diagnosing)
     }
 
     /// The CI screenshot that checks a trailer really plays: shows the player's state on the card.

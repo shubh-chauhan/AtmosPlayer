@@ -282,7 +282,8 @@ struct StreamFilterBar: View {
             .padding(.vertical, 7)
             .foregroundStyle(on ? Color.black : Color.white)
             .background(on ? Color.white : Color.white.opacity(0.12), in: Capsule())
-            .contentShape(Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])

@@ -89,7 +89,11 @@ struct TitleArt: View {
     @State private var logoFailed = false
 
     var body: some View {
+        // The logo is a picture of the title: VoiceOver reads the name.
         content.onChange(of: logo) { _, _ in logoFailed = false }
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -99,7 +103,7 @@ struct TitleArt: View {
                 .frame(maxHeight: maxHeight)
         } else {
             Text(name)
-                .font(.system(size: 30, weight: .heavy))
+                .font(.title.weight(.heavy))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
                 .lineLimit(2)
@@ -204,9 +208,10 @@ struct Shelf<Content: View>: View {
                     Text(title)
                 }
             }
-            .font(Device.sectionFont)
+            .font(Device.sectionFont).accessibilityAddTraits(.isHeader)
             .foregroundStyle(.white)
             .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, Device.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: spacing) {
@@ -524,7 +529,7 @@ struct SearchScreen: View {
     private func resultRow(_ row: CatalogRow) -> some View {
         if row.id == "imdb/top" {
             VStack(alignment: .leading, spacing: 10) {
-                Text(row.title).font(Device.sectionFont).foregroundStyle(.white)
+                Text(row.title).font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(row.items) { item in resultCard(item) }
                 }
@@ -547,7 +552,7 @@ struct SearchScreen: View {
 
     private var peopleRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("People").font(Device.sectionFont).foregroundStyle(.white)
+            Text("People").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                 .padding(.horizontal, Device.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
@@ -579,7 +584,7 @@ struct SearchScreen: View {
         if !recent.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Recent Searches").font(Device.sectionFont).foregroundStyle(.white)
+                    Text("Recent Searches").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                     Spacer()
                     Button("Clear") { withAnimation { recentRaw = "" } }
                         .font(.subheadline.weight(.semibold))
@@ -597,6 +602,8 @@ struct SearchScreen: View {
                                     .frame(height: 36)
                                     .background(.white.opacity(0.12), in: Capsule())
                                     .foregroundStyle(.white)
+                                    .frame(height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -614,7 +621,7 @@ struct SearchScreen: View {
         }
         if let popular = feed.top.first(where: { $0.id == "top-movies" }) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Popular Right Now").font(Device.sectionFont).foregroundStyle(.white)
+                Text("Popular Right Now").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(popular.items) { item in
                         NavigationLink(value: MetaRef(item)) {

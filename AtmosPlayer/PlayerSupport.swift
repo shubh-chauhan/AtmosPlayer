@@ -142,9 +142,12 @@ struct SidePanelContainer<Content: View>: View {
                                 .font(.system(size: 14, weight: .bold))
                                 .frame(width: 32, height: 32)
                                 .background(.white.opacity(0.15), in: Circle())
+                                .frame(width: 44, height: 44)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .padding(-6)
+                        .accessibilityLabel("Close panel")
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 16)
@@ -214,6 +217,7 @@ struct PanelRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -349,9 +353,11 @@ struct TrackPickerPanel: View {
                 .font(.subheadline.weight(.bold))
                 .frame(width: 44, height: 36)
                 .background(.white.opacity(0.15), in: Capsule())
-                .contentShape(Capsule())
+                .frame(height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.92))
+        .accessibilityLabel(step < 0 ? "Subtitles earlier" : "Subtitles later")
     }
 
     private struct LanguageGroup {
@@ -512,8 +518,11 @@ struct PlayerSettingsPanel: View {
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(selected ? Color.white : Color.white.opacity(0.15), in: Capsule())
                 .foregroundStyle(selected ? Color.black : Color.white)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func stepperRow(value: Double, label: String, step: Double = 0.05,
@@ -522,17 +531,23 @@ struct PlayerSettingsPanel: View {
             Button { change(-step) } label: {
                 Image(systemName: "minus").font(.subheadline.weight(.bold))
                     .frame(width: 44, height: 36).background(.white.opacity(0.15), in: Capsule())
+                    .frame(height: 44).contentShape(Rectangle())
             }
+            .accessibilityLabel("Decrease")
             Text(label).font(.subheadline.monospacedDigit().weight(.semibold)).frame(maxWidth: .infinity)
             Button { change(step) } label: {
                 Image(systemName: "plus").font(.subheadline.weight(.bold))
                     .frame(width: 44, height: 36).background(.white.opacity(0.15), in: Capsule())
+                    .frame(height: 44).contentShape(Rectangle())
             }
+            .accessibilityLabel("Increase")
             if value != 0 {
                 Button { change(-value) } label: {
                     Image(systemName: "arrow.counterclockwise").font(.subheadline.weight(.bold))
                         .frame(width: 36, height: 36).background(.white.opacity(0.15), in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
+                .accessibilityLabel("Reset")
             }
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.92))

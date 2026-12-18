@@ -269,6 +269,7 @@ struct HomeScreen: View {
         }
         Divider()
         Button("Remove from Continue Watching", systemImage: "xmark.circle", role: .destructive) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.snappy) { watch.remove(entry.ref.videoId) }
         }
     }
@@ -465,6 +466,9 @@ struct ContinueTile<Actions: View>: View {
             }
             .buttonStyle(CardButtonStyle())
             .contextMenu { actions() }
+            // One sentence for VoiceOver instead of "play", then the title, then the time.
+            .accessibilityLabel("Resume \(entry.ref.name), \(subtitle)")
+            .accessibilityValue("\(Int(entry.progress * 100)) percent watched")
 
             HStack(alignment: .top, spacing: 4) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -477,6 +481,7 @@ struct ContinueTile<Actions: View>: View {
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
                 }
+                .accessibilityHidden(true)
                 Spacer(minLength: 0)
                 Menu {
                     actions()
@@ -485,8 +490,10 @@ struct ContinueTile<Actions: View>: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white.opacity(0.7))
                         .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .padding(-6)
                 .accessibilityLabel("More for \(entry.ref.name)")
             }
         }
@@ -576,7 +583,9 @@ struct HeroCarousel: View {
     private var paused: Bool {
         // Also while a title page covers Home: a hidden page change is main-thread work that
         // would land in the middle of that page's scrolling.
+        // And under VoiceOver, where a page changing by itself moves what is being read.
         dragging || coordinator.current != nil || scenePhase != .active || !appeared
+            || UIAccessibility.isVoiceOverRunning
     }
 
     var body: some View {
@@ -631,6 +640,8 @@ struct HeroCarousel: View {
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: 38, height: 38)
                             .glass(Circle(), interactive: true)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle(scale: 0.9))
                     .foregroundStyle(.white)
@@ -753,7 +764,11 @@ struct HeroCarousel: View {
             }
         }
         .animation(.spring(duration: 0.35), value: activeId)
-        .accessibilityHidden(true)
+        // VoiceOver: swipe up or down on this to change the featured title.
+        .accessibilityElement()
+        .accessibilityLabel("Featured")
+        .accessibilityValue("Page \((items.firstIndex { $0.id == activeId } ?? 0) + 1) of \(items.count)")
+        .accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
     }
 }
 
@@ -810,7 +825,8 @@ struct HeroCard: View {
                         RemoteImage(url: MetaResolver.decidedHeroArt(MetaRef(item), portrait: !wide)
                                         ?? (ready ? chosen : nil),
                                     maxPixel: HeroCard.pixels, placeholderSymbol: "")
-                            .scaleEffect(active && pushedIn ? 1.07 : 1, anchor: wide ? .center : .top)
+                            .scaleEffect(active && pushedIn && !UIAccessibility.isReduceMotionEnabled ? 1.07 : 1,
+                                         anchor: wide ? .center : .top)
                             .animation(active && pushedIn ? .linear(duration: 14) : .easeOut(duration: 0.4),
                                        value: active && pushedIn)
                     }
@@ -991,7 +1007,7 @@ struct GenreBrowser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Browse by Genre")
-                .font(Device.sectionFont)
+                .font(Device.sectionFont).accessibilityAddTraits(.isHeader)
                 .foregroundStyle(.white)
                 .padding(.horizontal, Device.margin)
             ScrollView(.horizontal) {
@@ -1106,8 +1122,20 @@ struct CatalogGridScreen: View {
                 if loading {
                     ProgressView().padding(.vertical, 20)
                 } else if items.isEmpty && exhausted {
-                    ContentUnavailableView("Nothing here", systemImage: "film.stack")
-                        .padding(.top, 60)
+                    // An empty answer and no answer look the same from here, so there is a way out.
+                    ContentUnavailableView {
+                        Label("Nothing to show", systemImage: "film.stack")
+                    } description: {
+                        Text("If you're offline, check your connection and try again.")
+                    } actions: {
+                        Button("Try Again") {
+                            exhausted = false
+                            Task { await loadMore() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Brand.accent)
+                    }
+                    .padding(.top, 60)
                 }
             }
             .padding(.horizontal, Device.margin)

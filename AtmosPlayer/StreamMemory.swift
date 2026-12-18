@@ -71,6 +71,11 @@ final class LastStreamStore {
         }
         DiskStore.save(byTitle, key)
     }
+
+    func forget(_ metaId: String) {
+        guard byTitle.removeValue(forKey: metaId) != nil else { return }
+        DiskStore.save(byTitle, key)
+    }
 }
 
 /// Starting playback the way Stremio does when you press Play.
@@ -129,7 +134,17 @@ enum QuickPlay {
         let sources = addons.supporting("stream", type: video.type, id: video.videoId)
         guard !sources.isEmpty else { return nil }
         let selected = StreamFilterStore.decode(UserDefaults.standard.string(forKey: StreamFilterStore.key) ?? "")
-        let found = await withTaskGroup(of: (Int, [StremioStream]).self) { group in
+        let found = await ask(sources, for: video)
+        guard let pick = pickBest(sources.indices.map { found[$0] ?? [] }, selected: selected) else { return nil }
+        return item(video: video, queue: queue,
+                    stream: SavedStream(pick.stream, addonId: sources[pick.addon].id, videoId: video.videoId))
+    }
+
+    /// Every addon's streams for a video, asked at once, by the addon's place in `sources`.
+    /// Addons that haven't answered after 10 s are left out.
+    @MainActor
+    static func ask(_ sources: [InstalledAddon], for video: VideoRef) async -> [Int: [StremioStream]] {
+        await withTaskGroup(of: (Int, [StremioStream]).self) { group in
             for (index, addon) in sources.enumerated() {
                 group.addTask { (index, (try? await StremioClient.streams(addon, type: video.type, id: video.videoId)) ?? []) }
             }
@@ -146,9 +161,6 @@ enum QuickPlay {
             group.cancelAll()
             return out
         }
-        guard let pick = pickBest(sources.indices.map { found[$0] ?? [] }, selected: selected) else { return nil }
-        return item(video: video, queue: queue,
-                    stream: SavedStream(pick.stream, addonId: sources[pick.addon].id, videoId: video.videoId))
     }
 
     /// The best stream across addons' answers (in addon order): highest quality score among

@@ -74,6 +74,18 @@ final class DownloadStore: NSObject, ObservableObject {
             Task { @MainActor in
                 for index in self.entries.indices where self.entries[index].phase == .downloading
                     && !alive.contains(self.entries[index].id) {
+                    // Finished in the background, but the app was closed before that was saved.
+                    let id = self.entries[index].id
+                    if let name = (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path))?
+                        .first(where: { ($0 as NSString).deletingPathExtension == id }) {
+                        let url = Self.folder.appendingPathComponent(name)
+                        let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                        self.entries[index].fileName = name
+                        self.entries[index].phase = .done
+                        self.entries[index].received = size
+                        self.entries[index].total = size
+                        continue
+                    }
                     self.entries[index].phase = .failed
                     self.entries[index].error = "Interrupted"
                 }

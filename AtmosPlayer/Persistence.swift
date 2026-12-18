@@ -22,7 +22,10 @@ enum DiskStore {
     /// The saved value, from its file, else from UserDefaults (then moved to a file).
     static func load<T: Decodable>(_ key: String, as type: T.Type) -> T? {
         if let data = try? Data(contentsOf: file(key)) {
-            return try? JSONDecoder().decode(T.self, from: data)
+            if let value = try? JSONDecoder().decode(T.self, from: data) { return value }
+            // Unreadable: kept aside, since the next save would overwrite it for good.
+            try? data.write(to: file(key + ".bad"), options: .atomic)
+            return nil
         }
         guard let data = UserDefaults.standard.data(forKey: key),
               let value = try? JSONDecoder().decode(T.self, from: data) else { return nil }

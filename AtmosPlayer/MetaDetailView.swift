@@ -399,7 +399,7 @@ struct MetaDetailView: View {
             if let rating = meta?.imdbRating, !rating.isEmpty {
                 HStack(spacing: 4) {
                     Text("IMDb")
-                        .font(.system(size: 10, weight: .black))
+                        .font(.caption2.weight(.black))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
                         .background(Color(red: 0.96, green: 0.77, blue: 0.09), in: RoundedRectangle(cornerRadius: 3))
@@ -413,7 +413,7 @@ struct MetaDetailView: View {
                 .lineLimit(1)
             if let status = meta?.status, isSeries, status == "Continuing" || status == "Returning Series" {
                 Text("NEW EPISODES")
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.caption2.weight(.heavy))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .overlay(RoundedRectangle(cornerRadius: 3).stroke(.white.opacity(0.6), lineWidth: 1))
@@ -527,20 +527,27 @@ struct MetaDetailView: View {
     @ViewBuilder
     private var descriptionBlock: some View {
         if let description = meta?.description, !description.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(expandedDescription ? nil : 3)
-                if !expandedDescription && description.count > 160 {
-                    Text("MORE")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+            Button {
+                withAnimation(.easeInOut) { expandedDescription.toggle() }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(description)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(expandedDescription ? nil : 3)
+                        .multilineTextAlignment(.leading)
+                    if !expandedDescription && description.count > 160 {
+                        Text("MORE")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Device.margin)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, Device.margin)
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeInOut) { expandedDescription.toggle() } }
+            .buttonStyle(.plain)
+            .accessibilityHint(expandedDescription ? "Shows less" : "Shows the full synopsis")
         }
     }
 
@@ -567,8 +574,12 @@ struct MetaDetailView: View {
                             .padding(.vertical, 8)
                             .background(season == number ? Color.white : Color.white.opacity(0.12), in: Capsule())
                             .foregroundStyle(season == number ? .black : .white)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(season == number ? .isSelected : [])
+                        .accessibilityValue(complete ? "Watched" : "")
                         .contextMenu {
                             if complete {
                                 Button("Mark Season as Unwatched", systemImage: "circle") { mark(ids, false) }
@@ -651,7 +662,7 @@ struct MetaDetailView: View {
     private var aboutBlock: some View {
         if let meta {
             VStack(alignment: .leading, spacing: 16) {
-                Text("About").font(Device.sectionFont).foregroundStyle(.white)
+                Text("About").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                 if wide, let description = meta.description, !description.isEmpty {
                     Text(description)
                         .font(.subheadline)
@@ -991,6 +1002,8 @@ struct EpisodeCard: View {
             }
         }
         .frame(width: width, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(watched ? "Watched" : progress.map { "\(Int($0 * 100)) percent watched" } ?? "")
     }
 
     /// "EPISODE 3 · JAN 21, 2008 · ★ 7.7", or "COMING MAR 3" for one not out yet.
@@ -1021,7 +1034,8 @@ enum EpisodeQueue {
         guard let index = ordered.firstIndex(where: { $0.id == videoId }) else { return [] }
         let current = ordered[index]
         return Array(ordered[(index + 1)...]
-            .filter { current.season == 0 || $0.season != 0 }
+            // Not episodes still to air: Up Next would count down to nothing.
+            .filter { (current.season == 0 || $0.season != 0) && !$0.upcoming }
             .prefix(40))
     }
 

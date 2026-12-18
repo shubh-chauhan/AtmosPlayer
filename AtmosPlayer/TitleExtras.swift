@@ -17,7 +17,7 @@ struct RatingsRow: View {
                     tile {
                         HStack(spacing: 6) {
                             Text("IMDb")
-                                .font(.system(size: 12, weight: .black))
+                                .font(.caption.weight(.black))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(Color(red: 0.96, green: 0.77, blue: 0.09), in: RoundedRectangle(cornerRadius: 4))
@@ -330,6 +330,8 @@ struct PersonScreen: View {
                             .lineLimit(expanded ? nil : 4)
                             .frame(maxWidth: 720, alignment: .leading)
                             .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint(expanded ? "Shows less" : "Shows the full biography")
                         if let page = info.page, let url = URL(string: page) {
                             Button { openURL(url) } label: {
                                 Label("Wikipedia", systemImage: "arrow.up.right.square")
@@ -374,7 +376,7 @@ struct PersonScreen: View {
     private func section(_ title: String, _ items: [MetaPreview]) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(Device.sectionFont).foregroundStyle(.white)
+                Text(title).font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
                         NavigationLink(value: MetaRef(item)) {

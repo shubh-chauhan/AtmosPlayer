@@ -302,7 +302,11 @@ final class PlayerCoordinator: ObservableObject {
     /// A Continue Watching item the widget asked to resume (its video id).
     @Published var pendingResume: String?
 
+    /// Saves the playing title's place; set by the player while it is open.
+    var saveCurrent: (() -> Void)?
+
     func play(_ item: PlayItem) {
+        if current != nil { saveCurrent?() }
         current = item
     }
 }

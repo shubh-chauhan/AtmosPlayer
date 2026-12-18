@@ -148,7 +148,7 @@ struct WhereToWatch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Where to Watch")
-                .font(Device.sectionFont)
+                .font(Device.sectionFont).accessibilityAddTraits(.isHeader)
                 .foregroundStyle(.white)
                 .padding(.horizontal, Device.margin)
             ScrollView(.horizontal) {
@@ -209,7 +209,7 @@ struct PlatformBrowser: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Streaming Services").font(Device.sectionFont).foregroundStyle(.white)
+            Text("Streaming Services").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(StreamingPlatform.here()) { platform in
                     NavigationLink(value: platform.catalogRoute) {

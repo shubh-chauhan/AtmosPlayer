@@ -259,6 +259,11 @@ final class StremioAccount: ObservableObject {
                 "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
                 "watched": "", "noNotif": false,
             ]
+            // A write saved while offline never replaces something watched later elsewhere.
+            if let theirs = StremioAPI.date(state["lastWatched"]), theirs > at {
+                PendingWrites.shared.resolve(op.key)
+                return
+            }
             let previousOffset = (state["timeOffset"] as? NSNumber)?.doubleValue ?? 0
             let watchedMore = max(0, position * 1000 - previousOffset)
             state["lastWatched"] = now

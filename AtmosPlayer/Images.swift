@@ -12,6 +12,8 @@ actor ImagePipeline {
     // NSCache is thread-safe, so the synchronous cache check can skip the actor hop.
     private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
     private var inflight: [String: Task<UIImage?, Never>] = [:]
+    /// Addresses whose last try never reached the server (no signal): not counted as failed.
+    private var unreachable: Set<String> = []
     /// Addresses that just failed, skipped for a couple of minutes so the next candidate in a
     /// card's list is tried at once instead of waiting on the same failure again.
     private var failed: [String: Date] = [:]
@@ -66,7 +68,10 @@ actor ImagePipeline {
                 }
                 return Self.downsample(saved.data, maxPixel: maxPixel)
             }
-            guard let (data, _) = try? await session.data(from: url) else { return nil }
+            guard let (data, _) = try? await session.data(from: url) else {
+                await self.noteUnreachable(key)
+                return nil
+            }
             return Self.downsample(data, maxPixel: maxPixel)
         }
         inflight[key] = task
@@ -76,11 +81,14 @@ actor ImagePipeline {
             let cost = Int(result.size.width * result.size.height * result.scale * result.scale * 4)
             memory.setObject(result, forKey: key as NSString, cost: cost)
             failed[key] = nil
-        } else {
+        } else if unreachable.remove(key) == nil {
+            // Only a bad answer blocks the address for a while; no signal is tried again at once.
             failed[key] = Date()
         }
         return result
     }
+
+    private func noteUnreachable(_ key: String) { unreachable.insert(key) }
 
     /// How long a downloaded image is used before it's checked again.
     static let maxAge: TimeInterval = 30 * 24 * 3600
