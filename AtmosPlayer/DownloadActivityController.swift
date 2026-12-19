@@ -90,6 +90,8 @@ final class DownloadActivityController {
 
     private func update(_ entries: [DownloadEntry], force: Bool = false) {
         guard !demo else { return }
+        // A paused download leaves the island; it comes back when it carries on.
+        let entries = entries.filter { $0.paused != true }
         guard Self.enabled, ActivityAuthorizationInfo().areActivitiesEnabled else {
             endNow()
             return

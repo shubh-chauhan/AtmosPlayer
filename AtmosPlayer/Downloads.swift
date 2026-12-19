@@ -21,6 +21,8 @@ struct DownloadEntry: Identifiable, Codable, Hashable {
     var total: Int64 = 0
     var added = Date()
     var error: String?
+    /// Held by the user; the transfer is kept and carries on from the same place.
+    var paused: Bool?
 
     var fraction: Double { total > 0 ? min(Double(received) / Double(total), 1) : 0 }
 }
@@ -129,9 +131,21 @@ final class DownloadStore: NSObject, ObservableObject {
         guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
         entries[index].phase = .downloading
         entries[index].received = 0
+        entries[index].paused = nil
         entries[index].error = nil
         save()
         launch(entries[index])
+    }
+
+    /// Holds a running download, or lets a held one carry on. Nothing downloaded is lost.
+    func setPaused(_ paused: Bool, _ entry: DownloadEntry) {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].phase == .downloading else { return }
+        entries[index].paused = paused ? true : nil
+        save()
+        let id = entry.id
+        session.getAllTasks { tasks in
+            tasks.filter { $0.taskDescription == id }.forEach { paused ? $0.suspend() : $0.resume() }
+        }
     }
 
     func remove(_ entry: DownloadEntry) {
@@ -270,7 +284,7 @@ struct DownloadsSection: View {
             } header: {
                 Text("Downloads")
             } footer: {
-                Text("\(Self.size(store.totalBytes)) on this \(Device.name). Swipe left or touch and hold to delete. Downloads continue in the background.")
+                Text("\(Self.size(store.totalBytes)) on this \(Device.name). Tap a download to pause or resume it. Swipe left or touch and hold to delete. Downloads continue in the background.")
             }
         }
     }
@@ -284,7 +298,7 @@ struct DownloadsSection: View {
                 store.retry(entry)
             }
         case .failed: store.retry(entry)
-        case .downloading: break
+        case .downloading: store.setPaused(entry.paused != true, entry)
         }
     }
 
@@ -311,6 +325,12 @@ extension View {
             .contextMenu {
                 if entry.phase == .failed {
                     Button("Retry", systemImage: "arrow.clockwise") { DownloadStore.shared.retry(entry) }
+                }
+                if entry.phase == .downloading {
+                    let paused = entry.paused == true
+                    Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") {
+                        DownloadStore.shared.setPaused(!paused, entry)
+                    }
                 }
                 Button(entry.phase == .downloading ? "Cancel Download" : "Delete Download",
                        systemImage: "trash", role: .destructive) {
@@ -359,7 +379,7 @@ struct DownloadRow: View {
         switch entry.phase {
         case .done: return "play.circle.fill"
         case .failed: return "arrow.clockwise.circle.fill"
-        case .downloading: return "arrow.down.circle"
+        case .downloading: return entry.paused == true ? "play.circle" : "pause.circle"
         }
     }
 
@@ -376,9 +396,9 @@ struct DownloadRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 ProgressView(value: entry.fraction)
                     .tint(Brand.accent)
-                Text(entry.total > 0
+                Text((entry.paused == true ? "Paused · " : "") + (entry.total > 0
                      ? "\(DownloadsSection.size(entry.received)) of \(DownloadsSection.size(entry.total))"
-                     : "Starting…")
+                     : entry.paused == true ? "Tap to resume" : "Starting…"))
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
