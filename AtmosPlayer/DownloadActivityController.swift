@@ -37,6 +37,22 @@ final class DownloadActivityController {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     }
 
+    /// Why iOS refused the last activity, if it did.
+    private(set) var lastError: String?
+
+    /// Why nothing would show, in plain words for Settings; nil when all is well. On a sideloaded
+    /// install the usual cause is the installer leaving the widget extension out.
+    var problem: String? {
+        let plugIns = (try? FileManager.default.contentsOfDirectory(atPath: Bundle.main.builtInPlugInsPath ?? "")) ?? []
+        if !plugIns.contains(where: { $0.hasSuffix(".appex") }) {
+            return "Not available: the installer removed the app's widget part. Install the app again and choose to keep app extensions."
+        }
+        if !ActivityAuthorizationInfo().areActivitiesEnabled {
+            return "Live Activities are off for this app. Turn them on in the Settings app > Atmos Player > Live Activities."
+        }
+        return lastError.map { "iOS refused the last one: \($0)" }
+    }
+
     /// Call once at launch (also when iOS wakes the app for finished background downloads).
     func start() {
         guard !started else { return }
@@ -128,8 +144,10 @@ final class DownloadActivityController {
         } else if state.phase == .downloading {
             do {
                 activity = try Activity.request(attributes: DownloadAttributes(), content: content, pushType: nil)
+                lastError = nil
             } catch {
                 activity = nil
+                lastError = error.localizedDescription
             }
         }
         if state.phase != .downloading { finishSoon(content) }

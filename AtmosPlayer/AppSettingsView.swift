@@ -143,8 +143,10 @@ struct AppSettingsView: View {
                     Text("Downloads")
                 } footer: {
                     Text(Device.isPad
-                         ? "While downloads run, their progress shows on the Lock Screen."
-                         : "While downloads run, their progress shows in the Dynamic Island and on the Lock Screen. It goes away when they finish.")
+                         ? "While downloads run, their progress shows on the Lock Screen." + (DownloadActivityController.shared.problem.map { "\n\n\($0)" } ?? "")
+                         : "While downloads run, their progress shows in the Dynamic Island and on the Lock Screen. It goes away when they finish."
+                         + " iOS shows it only after you leave the app."
+                         + (DownloadActivityController.shared.problem.map { "\n\n\($0)" } ?? ""))
                 }
 
                 Section {
