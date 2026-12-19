@@ -73,7 +73,16 @@ final class DownloadStore: NSObject, ObservableObject {
         // or lost (the app was force-quit), in which case they are offered for retry.
         session.getAllTasks { tasks in
             let alive = Set(tasks.compactMap(\.taskDescription))
+            var found: [String: Bool] = [:]
+            for task in tasks {
+                if let id = task.taskDescription { found[id] = task.state == .suspended }
+            }
+            let states = found
             Task { @MainActor in
+                // The task decides after a relaunch, so the row never says "Paused" while bytes arrive.
+                for index in self.entries.indices where self.entries[index].phase == .downloading {
+                    if let suspended = states[self.entries[index].id] { self.entries[index].paused = suspended ? true : nil }
+                }
                 for index in self.entries.indices where self.entries[index].phase == .downloading
                     && !alive.contains(self.entries[index].id) {
                     // Finished in the background, but the app was closed before that was saved.
@@ -84,12 +93,14 @@ final class DownloadStore: NSObject, ObservableObject {
                         let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
                         self.entries[index].fileName = name
                         self.entries[index].phase = .done
+                        self.entries[index].paused = nil
                         self.entries[index].received = size
                         self.entries[index].total = size
                         continue
                     }
                     self.entries[index].phase = .failed
                     self.entries[index].error = "Interrupted"
+                    self.entries[index].paused = nil
                 }
                 self.save()
             }
@@ -139,12 +150,17 @@ final class DownloadStore: NSObject, ObservableObject {
 
     /// Holds a running download, or lets a held one carry on. Nothing downloaded is lost.
     func setPaused(_ paused: Bool, _ entry: DownloadEntry) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].phase == .downloading else { return }
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].phase == .downloading,
+              (entries[index].paused == true) != paused else { return }
         entries[index].paused = paused ? true : nil
         save()
         let id = entry.id
         session.getAllTasks { tasks in
-            tasks.filter { $0.taskDescription == id }.forEach { paused ? $0.suspend() : $0.resume() }
+            // By the task's own state: a second suspend() would need a second resume().
+            for task in tasks where task.taskDescription == id {
+                if paused, task.state == .running { task.suspend() }
+                if !paused, task.state == .suspended { task.resume() }
+            }
         }
     }
 
@@ -196,6 +212,7 @@ final class DownloadStore: NSObject, ObservableObject {
         }
         entries[index].fileName = fileName
         entries[index].phase = .done
+        entries[index].paused = nil
         entries[index].received = size
         entries[index].total = size
         entries[index].error = nil
@@ -206,6 +223,7 @@ final class DownloadStore: NSObject, ObservableObject {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].phase != .done else { return }
         entries[index].phase = .failed
         entries[index].error = message
+        entries[index].paused = nil
         save()
     }
 }
@@ -383,6 +401,17 @@ struct DownloadRow: View {
         }
     }
 
+    private var progressText: String {
+        let paused = entry.paused == true
+        let sizes: String
+        if entry.total > 0 {
+            sizes = "\(DownloadsSection.size(entry.received)) of \(DownloadsSection.size(entry.total))"
+        } else {
+            sizes = paused ? "Tap to resume" : "Starting…"
+        }
+        return paused ? "Paused · " + sizes : sizes
+    }
+
     @ViewBuilder
     private var status: some View {
         switch entry.phase {
@@ -396,9 +425,7 @@ struct DownloadRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 ProgressView(value: entry.fraction)
                     .tint(Brand.accent)
-                Text((entry.paused == true ? "Paused · " : "") + (entry.total > 0
-                     ? "\(DownloadsSection.size(entry.received)) of \(DownloadsSection.size(entry.total))"
-                     : entry.paused == true ? "Tap to resume" : "Starting…"))
+                Text(progressText)
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
         }

@@ -65,6 +65,10 @@ struct PlayerView: View {
     /// One quiet retry per item when a stream fails mid-playback (a dropped connection,
     /// a debrid link that expired), resuming where it stopped.
     @State private var retriedItemId: UUID?
+    /// The item the engine has opened. Until then its clock and length are the last title's.
+    @State private var loadedItemId: UUID?
+    /// The episode whose Up Next countdown was cancelled: it does not start again at the end.
+    @State private var autoplayCancelledFor: UUID?
     /// Where the next load starts instead of the saved place: a retry, or a replay after the end.
     @State private var startAt: Double?
     /// Pictures for the timeline while scrubbing. Kept here, not in the timeline, which goes
@@ -84,8 +88,12 @@ struct PlayerView: View {
         case failed
     }
 
+    /// The item this screen was opened with; `coordinator.current` keeps holding it.
+    private let openedId: UUID
+
     init(item: PlayItem, engine: AetherEngine) {
         _item = State(initialValue: item)
+        openedId = item.id
         self.engine = engine
     }
 
@@ -95,6 +103,7 @@ struct PlayerView: View {
             && !status.hasFirstFrame
             && status.state != .playing
             && status.state != .paused
+            && status.state != .ended
     }
 
     /// Playback has really begun, so the position means something.
@@ -426,6 +435,8 @@ struct PlayerView: View {
     }
 
     private func interacted() {
+        // A menu closed without a choice reports nothing; any other touch means it is gone.
+        menuHeld = false
         if !showControls { withAnimation { showControls = true } }
         scheduleHide()
     }
@@ -665,6 +676,7 @@ struct PlayerView: View {
                           onCancel: {
                               countdownTask?.cancel()
                               nextState = .idle
+                              autoplayCancelledFor = item.id
                           },
                           onNearEnd: { startNextCountdown() },
                           onLeave: {
@@ -694,6 +706,7 @@ struct PlayerView: View {
     }
 
     private func startNextCountdown() {
+        guard autoplayCancelledFor != item.id else { return }
         guard sleepChoice != SleepTimer.endOfEpisode else { return }
         guard !item.queue.isEmpty, nextState == .idle, Prefs.bool(Prefs.autoplayNext, default: true) else { return }
         let seconds = UserDefaults.standard.object(forKey: Prefs.nextCountdown) as? Int ?? 8
@@ -722,9 +735,10 @@ struct PlayerView: View {
         let current = item
         nextState = .resolving
         if let next = await StreamResolver.next(after: current, addons: addons) {
-            guard item.id == current.id else { return }
-            // This episode counts as watched.
-            if let ref = current.watch {
+            // Closed or replaced by another title while the stream was looked up: change nothing.
+            guard item.id == current.id, coordinator.current?.id == openedId else { return }
+            // This episode counts as watched, if it ever played.
+            if let ref = current.watch, hasStarted {
                 let length = max(engine.duration, 1)
                 watch.record(ref, position: length, duration: length, next: next.watch)
             }
@@ -732,6 +746,7 @@ struct PlayerView: View {
             onlineSubtitles = []
             addedSubtitleURLs = [:]
             startAt = nil
+            subtitleOffset = 0
             let stills = stills
             Task { await stills.reset() }
             item = next
@@ -797,12 +812,15 @@ struct PlayerView: View {
 
         do {
             _ = try await engine.load(url: item.url, startPosition: resume, options: options)
+            loadedItemId = loadingId
             if speed != 1 { engine.setRate(speed) }
             if audioDelay != 0 { engine.setAudioDelay(audioDelay) }
             engine.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         } catch is CancellationError {
             // A newer load replaced this one; not a failure.
         } catch {
+            // Keep the place this load was asked to start at, so Try Again resumes there.
+            if startAt == nil { startAt = override }
             // A remembered link that won't open is forgotten, so the next Play offers the
             // stream list instead of the same dead link.
             if !hasStarted, item.stream != nil, let title = item.watch?.metaId {
@@ -824,6 +842,7 @@ struct PlayerView: View {
         } catch {
             // Can't be rebuilt in place: open it again where it was.
             recordProgress(push: false)
+            if engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
             await load()
         }
     }
@@ -861,7 +880,7 @@ struct PlayerView: View {
     }
 
     private func recordProgress(push: Bool) {
-        guard let ref = item.watch, hasStarted else { return }
+        guard let ref = item.watch, hasStarted, loadedItemId == item.id else { return }
         let next = item.queue.first
         watch.record(ref, position: engine.clock.currentTime, duration: engine.duration, next: next, push: push)
     }
@@ -1396,6 +1415,7 @@ struct ScrubBar: View {
         .onDisappear {
             stillWorker?.cancel()
             stillWorker = nil
+            if scrubbing { scrubbing = false }
         }
     }
 

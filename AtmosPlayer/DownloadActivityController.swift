@@ -143,7 +143,9 @@ final class DownloadActivityController {
         let content = ActivityContent(state: state, staleDate: state.estimatedEnd?.addingTimeInterval(5))
         if let activity, activity.activityState == .active || activity.activityState == .stale {
             Task { await activity.update(content) }
-        } else if state.phase == .downloading {
+        } else if state.phase == .downloading, activity?.activityState != .dismissed,
+                  UIApplication.shared.applicationState != .background {
+            // Not one you swiped away, and not from the background (iOS refuses those).
             do {
                 activity = try Activity.request(attributes: DownloadAttributes(), content: content, pushType: nil)
                 lastError = nil

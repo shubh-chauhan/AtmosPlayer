@@ -3,7 +3,18 @@ import Foundation
 /// Storage shared by the app and its widgets (an App Group). The app writes Continue Watching
 /// here; the widget only reads it.
 enum SharedContainer {
-    static let groupID = "group.com.atmosplayer.app"
+    static let groupID: String = {
+        let base = "group.com.atmosplayer.app"
+        // SideStore and AltStore sign with "<group>.<team id>" and list the real names here.
+        var names = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []
+        // In the widget, also ask the app that holds it (…/AtmosPlayer.app/PlugIns/x.appex).
+        let host = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if host.pathExtension == "app",
+           let more = Bundle(url: host)?.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+            names += more
+        }
+        return names.first { $0.hasPrefix(base) } ?? base
+    }()
 
     static var url: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)

@@ -57,7 +57,12 @@ enum CatalogSource: Codable, Hashable {
         case let .tmdbTrending(media, window): return "tmdb/trending/\(media)/\(window)"
         case let .tmdbList(kind, list): return "tmdb/list/\(kind)/\(list)"
         case let .tmdbDiscover(kind, query):
-            return "tmdb/discover/\(kind)/" + query.keys.sorted().map { "\($0)=\(query[$0] ?? "")" }.joined(separator: "&")
+            // Rolling date windows ("since 8 months ago", "until today") change every day: the
+            // saved page keeps one name, and its TTL decides when it is fetched again.
+            let parts = query.keys.sorted().map { key -> String in
+                key.contains("_date.") ? "\(key)=*" : "\(key)=\(query[key] ?? "")"
+            }
+            return "tmdb/discover/\(kind)/" + parts.joined(separator: "&")
         case let .mix(parts): return "mix/" + parts.map(\.cacheKey).joined(separator: "+")
         }
     }

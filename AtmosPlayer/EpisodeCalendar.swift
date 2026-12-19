@@ -25,7 +25,7 @@ final class EpisodeCalendar: ObservableObject {
         let follow = series.filter { $0.type == "series" && $0.id.hasPrefix("tt") && seen.insert($0.id).inserted }
         let key = follow.map(\.id).sorted().joined(separator: ",")
         // Same shows and loaded within the hour: nothing new to ask for.
-        guard !follow.isEmpty else { fresh = []; upcoming = []; return }
+        guard !follow.isEmpty else { fresh = []; upcoming = []; lastKey = ""; return }
         guard key != lastKey || Date().timeIntervalSince(lastLoad) > 3600 else { return }
 
         let byId = Dictionary(follow.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

@@ -101,6 +101,8 @@ struct StreamsView: View {
                             // Failed, or done but the file was deleted (e.g. in the Files app):
                             // fetch it again, as the Downloads list on the Links tab does.
                             downloads.retry(saved)
+                        } else {
+                            downloads.setPaused(saved.paused != true, saved)
                         }
                     }
                     .downloadActions(saved)

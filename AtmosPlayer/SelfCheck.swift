@@ -276,6 +276,9 @@ enum SelfCheck {
             expect(false, "a mixed row encodes and decodes")
         }
         let a = preview("a"), b = preview("b"), c = preview("c")
+        let monday = CatalogSource.tmdbDiscover(kind: "movie", query: ["primary_release_date.gte": "2026-01-01", "sort_by": "x"])
+        let tuesday = CatalogSource.tmdbDiscover(kind: "movie", query: ["primary_release_date.gte": "2026-01-02", "sort_by": "x"])
+        expect(monday.cacheKey == tuesday.cacheKey, "a rolling date window keeps one saved page")
         expect(CatalogSource.weave([[a, b], [c, a]]).map(\.id) == ["a", "c", "b"],
                "a mixed row takes one from each list in turn, each title once")
         expect(StreamingPlatform.here("IN").map(\.id).contains("jiohotstar")

@@ -100,6 +100,9 @@ final class PiPController: NSObject, ObservableObject, AVPictureInPictureControl
 
     func stop() {
         controller?.stopPictureInPicture()
+        // This object goes away with the player, so the "did stop" callback may never come.
+        engine?.pictureInPictureActive = false
+        isActive = false
     }
 
     private func rebuild() {

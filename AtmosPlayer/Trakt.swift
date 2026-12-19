@@ -367,7 +367,7 @@ final class TraktAccount: ObservableObject {
             // 409: Trakt already has this scrobble.
             if (200..<300).contains(code) || code == 409 {
                 PendingWrites.shared.resolve(op.key)
-            } else if code >= 500 {
+            } else if code >= 500 || code == 429 {
                 PendingWrites.shared.add(op)
             }
         } catch {
@@ -383,7 +383,7 @@ final class TraktAccount: ObservableObject {
             let (_, code) = try await send("POST", add ? "/sync/history" : "/sync/history/remove", body: body)
             if (200..<300).contains(code) {
                 PendingWrites.shared.resolve(op.key)
-            } else if code >= 500 {
+            } else if code >= 500 || code == 429 {
                 PendingWrites.shared.add(op)
             }
         } catch {
@@ -443,6 +443,8 @@ final class TraktAccount: ObservableObject {
         let (watchedMovies, watchedShows) = await (movies, shows)
         let (rated1, rated2) = await (movieRatings, showRatings)
         let (rec1, rec2) = await (recMovies, recShows)
+        // Disconnected while the answers were on their way: nothing is brought back.
+        guard connected else { return }
         guard watchedMovies != nil || watchedShows != nil else {
             lastError = "Couldn't reach Trakt."
             return

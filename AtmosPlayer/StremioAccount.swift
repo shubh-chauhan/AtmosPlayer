@@ -46,6 +46,8 @@ final class StremioAccount: ObservableObject {
         let shown = (user?["email"] as? String) ?? email
         self.email = shown
         UserDefaults.standard.set(shown, forKey: emailKey)
+        // A new sign-in brings the account's Continue Watching, whatever was cleared here before.
+        UserDefaults.standard.removeObject(forKey: "watch.clearedAt")
     }
 
     func signOut() {
@@ -59,6 +61,10 @@ final class StremioAccount: ObservableObject {
         lastSync = nil
         UserDefaults.standard.removeObject(forKey: emailKey)
         DiskStore.remove(libraryKey)
+        // Changes still waiting to be sent belong to this account, not the next one.
+        _ = PendingWrites.shared.take(stremio: true)
+        // The addons stay installed and now count as added here.
+        UserDefaults.standard.removeObject(forKey: "addons.fromAccount")
     }
 
     // MARK: Pull from Stremio
@@ -255,6 +261,8 @@ final class StremioAccount: ObservableObject {
                 "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
                 "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
             ]
+            // Stremio's player does the same: a title taken off the library still shows in Continue Watching.
+            if (item["removed"] as? Bool) == true { item["temp"] = true }
             var state = (item["state"] as? [String: Any]) ?? [
                 "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
                 "watched": "", "noNotif": false,

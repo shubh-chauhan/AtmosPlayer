@@ -674,7 +674,7 @@ struct SearchScreen: View {
             return
         }
         // Back from a title or another tab: its results are still showing.
-        guard text != completedQuery else { return }
+        guard text != completedQuery || shownQuery != text else { return }
         defer { if !Task.isCancelled { completedQuery = text } }
         // Wait until typing pauses; a newer keystroke cancels this task.
         try? await Task.sleep(nanoseconds: 300_000_000)

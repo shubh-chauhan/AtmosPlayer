@@ -364,7 +364,9 @@ enum MetaResolver {
         // Nil when no source answered (offline, say): not marked done, so the next open tries again.
         guard let answer, !Task.isCancelled else { return nil }
         let (richer, provenance) = answer
-        var extras = saved?.extras ?? MetaExtras()
+        // Read again: the TMDB extras may have been saved while the sources were asked.
+        let latest = await MetaCache.entry(key)
+        var extras = latest?.extras ?? saved?.extras ?? MetaExtras()
         extras.provenance.merge(provenance) { old, _ in old }
         MetaCache.store(key, .init(meta: richer, extras: extras, enriched: true, savedAt: saved?.savedAt ?? Date()))
         return richer

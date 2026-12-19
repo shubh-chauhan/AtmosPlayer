@@ -130,6 +130,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish for SideStore
+        if: github.ref == 'refs/heads/main'
         # Puts the .ipa on a fixed download link and writes the source file SideStore reads, so
         # a new build shows up in SideStore under My Apps > Updates.
         env:

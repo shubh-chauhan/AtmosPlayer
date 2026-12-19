@@ -123,6 +123,8 @@ struct TrailerBackdrop: View {
     @State private var showing = false
     /// The video is moving (reported by the player).
     @State private var playing = false
+    /// Which trailer that is.
+    @State private var playingId: String?
     /// This trailer was parked and is being resumed: no wait, and a quicker fade.
     @State private var warm = false
     @State private var status = "waiting"
@@ -149,6 +151,8 @@ struct TrailerBackdrop: View {
     private struct Key: Equatable {
         let id: String?
         let wanted: Bool
+        /// Trailers left to try: when more are found, the stuck timer starts again and sees them.
+        let count: Int
     }
 
     var body: some View {
@@ -160,6 +164,7 @@ struct TrailerBackdrop: View {
                 YouTubeLoop(videoId: youtubeId, muted: muted, onStatus: { status = $0 },
                             onFailed: { tryNext(after: youtubeId, refused: true) }) { isPlaying in
                     playing = isPlaying
+                    playingId = isPlaying ? youtubeId : nil
                     // A beat after it starts, so the first frames are past (none needed on a resume).
                     Task { @MainActor in
                         if isPlaying { try? await Task.sleep(nanoseconds: warm ? 80_000_000 : 450_000_000) }
@@ -185,7 +190,7 @@ struct TrailerBackdrop: View {
         }
         .allowsHitTesting(false)
         .onChange(of: showing) { _, value in onShowing(value) }
-        .task(id: Key(id: youtubeId, wanted: wanted)) {
+        .task(id: Key(id: youtubeId, wanted: wanted, count: candidates.count)) {
             guard wanted else {
                 // Fade the video out first, then hand the player to the pool.
                 if showing {
@@ -199,12 +204,12 @@ struct TrailerBackdrop: View {
                 return
             }
             // Came back during the fade-out: the player never left, so just show it again.
-            if armed && playing {
+            if armed && playing && playingId == youtubeId {
                 withAnimation(.easeInOut(duration: 0.35)) { showing = true }
                 return
             }
             warm = TrailerPool.shared.has(youtubeId)
-            if !warm {
+            if !warm, !armed {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled else { return }
             }

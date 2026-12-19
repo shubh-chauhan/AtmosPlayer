@@ -246,7 +246,9 @@ struct RootView: View {
                 return
             }
             guard let value = components.queryItems?.first(where: { $0.name == "url" })?.value,
-                  let target = URL(string: value) else { return }
+                  let target = URL(string: value),
+                  // Web links only, as for a pasted link: any page can open this app with a URL.
+                  let scheme = target.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
             history.add(target)
             coordinator.play(PlayItem(url: target))
         }

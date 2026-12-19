@@ -223,7 +223,8 @@ struct HomeScreen: View {
             MetaRef(id: $0.ref.metaId, type: $0.ref.type, name: $0.ref.name, poster: $0.ref.poster,
                     background: $0.ref.background)
         }
-        return favorites.items + account.library + watching
+        // Being watched first: the calendar asks for a limited number of shows.
+        return watching + favorites.items + account.library
     }
 
     private var tasteKey: String {
@@ -567,13 +568,19 @@ struct HeroCarousel: View {
     private let interval: Double = 7
 
     private var wide: Bool { verticalSize == .compact || horizontalSize == .regular }
-    private var activeId: String? { current ?? items.first?.id }
+    private var activeId: String? {
+        // A page that has left the list (pruned or replaced meanwhile) hands over to the first.
+        if let current, items.contains(where: { $0.id == current }) { return current }
+        return items.first?.id
+    }
 
     private struct TimerKey: Equatable {
         let page: String?
         let cycle: Int
         let paused: Bool
         let trailer: Bool
+        /// The page's trailers are known: found after the page appeared, the wait starts again, longer.
+        let hasTrailer: Bool
     }
 
     private var trailerShowing: Bool { trailerPage != nil && trailerPage == activeId }
@@ -690,7 +697,8 @@ struct HeroCarousel: View {
         }
         // Auto-advance. Restarts when the page changes, after a swipe, and pauses while
         // playing or in the background.
-        .task(id: TimerKey(page: activeId, cycle: cycle, paused: paused, trailer: trailerShowing)) {
+        .task(id: TimerKey(page: activeId, cycle: cycle, paused: paused, trailer: trailerShowing,
+                           hasTrailer: activeItem.map { !trailer($0).isEmpty } == true)) {
             // The trailer starting on this page only stretches the time left: the indicator
             // carries on from where it is instead of jumping back.
             let stretch = trailerShowing && timerPage == activeId && !paused
@@ -1062,6 +1070,10 @@ struct CatalogGridScreen: View {
     @State private var exhausted = false
     /// How far into a non-Cinemeta source we are (TMDB pages are 20 long whatever was kept).
     @State private var offset = 0
+    /// Counts list resets, so a page asked for before a reset is never added after it.
+    @State private var generation = 0
+    /// Empty answers in a row for the next page.
+    @State private var emptyPages = 0
     /// The list the grid holds, and the one a page is being fetched for.
     @State private var loadedKey: LoadKey?
     @State private var loadingKey: LoadKey?
@@ -1150,6 +1162,10 @@ struct CatalogGridScreen: View {
             let key = LoadKey(type: type, catalog: catalog)
             guard key != loadedKey || items.isEmpty else { return }
             loadedKey = key
+            generation += 1
+            emptyPages = 0
+            // A page still on its way for the old list no longer blocks this one.
+            loadingKey = nil
             items = []
             exhausted = false
             offset = 0
@@ -1160,11 +1176,12 @@ struct CatalogGridScreen: View {
     private func loadMore() async {
         let key = LoadKey(type: type, catalog: catalog)
         guard loadingKey != key, !exhausted else { return }
+        let run = generation
         loadingKey = key
         loading = true
         defer {
-            // A page for a list switched away from doesn't end the new list's loading.
-            if loadingKey == key {
+            // A page for a list switched away from (or reset since) doesn't end the new list's loading.
+            if loadingKey == key, run == generation {
                 loadingKey = nil
                 loading = false
             }
@@ -1188,8 +1205,16 @@ struct CatalogGridScreen: View {
         } else {
             page = await Cinemeta.catalog(type: wanted, id: list, genre: route.genre, skip: items.count)
         }
-        // Cut short, or for a list switched away from: not this grid's page.
-        guard !Task.isCancelled, wanted == type, list == catalog else { return }
+        // Cut short, or for a list switched away from or reset: not this grid's page.
+        guard !Task.isCancelled, wanted == type, list == catalog, run == generation else { return }
+        if page.isEmpty {
+            // "No more" and "no answer" look the same. Once the grid has titles, the same page is
+            // asked for once more (when its last card comes back on screen) before giving up.
+            emptyPages += 1
+            if items.isEmpty || emptyPages >= 2 { exhausted = true }
+            return
+        }
+        emptyPages = 0
         offset += step
         let known = Set(items.map(\.id))
         let fresh = page.filter { !known.contains($0.id) && $0.poster != nil }

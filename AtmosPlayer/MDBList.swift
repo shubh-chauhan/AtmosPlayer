@@ -30,7 +30,7 @@ enum MDBList {
     static let shown = ["tomatoes", "tomatoesaudience", "metacritic", "letterboxd", "trakt"]
 
     @MainActor private static var memory: [String: Saved] = [:]
-    @MainActor private static var inflight: [String: Task<[Rating], Never>] = [:]
+    @MainActor private static var inflight: [String: Task<[Rating]?, Never>] = [:]
 
     private static let folder: URL = {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -50,19 +50,24 @@ enum MDBList {
             memory[imdb] = saved
             return saved.ratings
         }
-        if let running = inflight[imdb] { return await running.value }
-        let task = Task<[Rating], Never> {
+        if let running = inflight[imdb] { return await running.value ?? [] }
+        let task = Task<[Rating]?, Never> {
             let media = type == "movie" ? "movie" : "show"
             var found = await fetch("https://api.mdblist.com/imdb/\(media)/\(imdb)?apikey=\(key)")
             if found == nil {
                 // The older endpoint, which takes any IMDb id without the type.
                 found = await fetch("https://mdblist.com/api/?apikey=\(key)&i=\(imdb)")
             }
-            return found ?? []
+            return found
         }
         inflight[imdb] = task
-        let result = await task.value
+        let answer = await task.value
         inflight[imdb] = nil
+        guard let result = answer else {
+            // No usable answer (offline, rate limit): asked again in an hour, never saved to disk.
+            memory[imdb] = Saved(ratings: [], savedAt: Date().addingTimeInterval(3600 - 7 * 24 * 3600))
+            return []
+        }
         let saved = Saved(ratings: result, savedAt: Date())
         memory[imdb] = saved
         if let data = try? JSONEncoder().encode(saved) { try? data.write(to: file, options: .atomic) }
