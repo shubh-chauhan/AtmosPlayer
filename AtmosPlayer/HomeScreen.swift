@@ -718,7 +718,7 @@ struct HeroCarousel: View {
     }
 
     /// How long a page with a trailer waits for it to start before moving on.
-    private let trailerWait: Double = 11
+    private let trailerWait: Double = 15
 
     private var activeItem: MetaPreview? { items.first { $0.id == activeId } }
 

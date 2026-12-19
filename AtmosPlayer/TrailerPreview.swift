@@ -58,6 +58,8 @@ final class TrailerPool {
     }
 
     private var parked: [Parked] = []
+    /// Trailers YouTube refused to play here (an error, not a slow start): skipped for the session.
+    var refused = Set<String>()
     /// Each paused player holds a few MB of video; three covers swiping back a page or two
     /// and the title you just opened.
     private let limit = 3
@@ -124,15 +126,20 @@ struct TrailerBackdrop: View {
     /// This trailer was parked and is being resumed: no wait, and a quicker fade.
     @State private var warm = false
     @State private var status = "waiting"
-    /// Which of `youtubeIds` is being tried.
-    @State private var attempt = 0
+    /// Trailers given up on by this card.
+    @State private var skipped = Set<String>()
 
-    private var youtubeId: String? { attempt < youtubeIds.count ? youtubeIds[attempt] : nil }
+    private var candidates: [String] {
+        youtubeIds.filter { !skipped.contains($0) && !TrailerPool.shared.refused.contains($0) }
+    }
+    private var youtubeId: String? { candidates.first }
 
-    /// Gives up on this trailer for the next one, if there is one.
-    private func tryNext(after failed: Int) {
-        guard attempt == failed, attempt + 1 < youtubeIds.count else { return }
-        attempt += 1
+    /// Gives up on this trailer for the next one. A refused one is never tried again; a slow one
+    /// is only left if there is another to try.
+    private func tryNext(after failed: String, refused: Bool) {
+        if refused { TrailerPool.shared.refused.insert(failed) }
+        guard refused || candidates.count > 1 else { return }
+        skipped.insert(failed)
     }
 
     private var wanted: Bool {
@@ -150,9 +157,8 @@ struct TrailerBackdrop: View {
                 // Fill the card the way artwork does (crop, never letterbox), slightly
                 // oversized so a widescreen trailer's black bars fall outside the card.
                 let size = Self.fill(geo.size, scale: 1.3)
-                let current = attempt
                 YouTubeLoop(videoId: youtubeId, muted: muted, onStatus: { status = $0 },
-                            onFailed: { tryNext(after: current) }) { isPlaying in
+                            onFailed: { tryNext(after: youtubeId, refused: true) }) { isPlaying in
                     playing = isPlaying
                     // A beat after it starts, so the first frames are past (none needed on a resume).
                     Task { @MainActor in
@@ -179,7 +185,6 @@ struct TrailerBackdrop: View {
         }
         .allowsHitTesting(false)
         .onChange(of: showing) { _, value in onShowing(value) }
-        .onChange(of: youtubeIds) { _, _ in attempt = 0 }
         .task(id: Key(id: youtubeId, wanted: wanted)) {
             guard wanted else {
                 // Fade the video out first, then hand the player to the pool.
@@ -205,10 +210,10 @@ struct TrailerBackdrop: View {
             }
             armed = true
             // Still not moving after a while (YouTube stuck on a check or a spinner): next one.
-            let tried = attempt
-            try? await Task.sleep(nanoseconds: 9_000_000_000)
+            guard let tried = youtubeId else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled, !playing else { return }
-            tryNext(after: tried)
+            tryNext(after: tried, refused: false)
         }
     }
 
