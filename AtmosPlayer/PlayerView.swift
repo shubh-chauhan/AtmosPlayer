@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import MediaPlayer
 import AVFoundation
+import Combine
 import EngineBundle
 
 /// Full-screen player in the style of the Apple TV app: glass buttons, a bare centre
@@ -127,9 +128,11 @@ struct PlayerView: View {
                                 lifted: showControls && !locked,
                                 centerControls: centerRect, bottomControlsTop: bottomTop)
 
+                // On screen (one clipped, see-through point in the corner): iOS only keeps its own
+                // volume overlay away while the volume view is really in the visible window.
                 HiddenVolumeView()
                     .frame(width: 1, height: 1)
-                    .position(x: -50, y: -50)
+                    .position(x: 0.5, y: 0.5)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
@@ -218,6 +221,8 @@ struct PlayerView: View {
             await load()
             await saveWhilePlaying()
         }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume).dropFirst()
+            .receive(on: DispatchQueue.main)) { volumeChanged($0) }
         .onAppear {
             status.attach(engine)
             // Another title replacing this one (widget, Siri, a link) saves this one's place first.
@@ -325,7 +330,9 @@ struct PlayerView: View {
                         let forward = value.location.x > width / 2
                         skip(forward ? skipSeconds : -skipSeconds, flash: true)
                     }
-                    .exclusively(before: TapGesture(count: 1).onEnded { toggleControls() })
+                    .exclusively(before: SpatialTapGesture(count: 1).onEnded { value in
+                        singleTap(at: value.location, size: size)
+                    })
             )
             .simultaneousGesture(
                 MagnifyGesture()
@@ -388,6 +395,10 @@ struct PlayerView: View {
     private func swipeEnded() {
         guard swipeKind != nil else { return }
         swipeKind = nil
+        hideHUDSoon()
+    }
+
+    private func hideHUDSoon() {
         hudHideTask?.cancel()
         hudHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 900_000_000)
@@ -408,6 +419,30 @@ struct PlayerView: View {
         guard boosting else { return }
         boosting = false
         engine.setRate(rateBeforeBoost)
+    }
+
+    /// One tap in the middle of the picture plays or pauses; anywhere else shows or hides the
+    /// controls. Pausing brings the controls up; playing again clears them off the picture.
+    private func singleTap(at point: CGPoint, size: CGSize) {
+        let middle = point.x > size.width * 0.3 && point.x < size.width * 0.7
+            && point.y > size.height * 0.25 && point.y < size.height * 0.75
+        guard middle, !locked, sidePanel == nil, hasStarted else {
+            toggleControls()
+            return
+        }
+        let resuming = !showsPlaying
+        togglePlayback()
+        if resuming {
+            hideTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+        }
+    }
+
+    /// The hardware volume buttons: the player's own level pill stands in for the system's.
+    private func volumeChanged(_ value: Float) {
+        guard swipeKind == nil else { return }
+        hud = AdjustmentHUD(kind: .volume, value: Double(value))
+        hideHUDSoon()
     }
 
     private func toggleControls() {

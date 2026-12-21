@@ -136,17 +136,18 @@ final class PlayerBrightness {
     }
 }
 
-/// A volume view that is in the window (so the system volume overlay stays away) but can never
-/// be seen: it sits outside a 1-point container that clips it, and the container itself is
-/// placed off screen. On iOS 26 the slider's handle is a glass capsule that ignores a low alpha,
-/// so transparency alone isn't enough.
+/// A volume view that is in the visible window (so the system volume overlay stays away and the
+/// player's own level pill is the only one shown) but can't be seen: a 1-point container clips
+/// all but one nearly transparent point of it, and the slider's handle is removed. iOS shows its
+/// own overlay again when the volume view is entirely off screen, so it must stay within the
+/// screen. On iOS 26 the handle is a glass capsule that ignores a low alpha, hence the clipping.
 struct HiddenVolumeView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         container.clipsToBounds = true
         container.isUserInteractionEnabled = false
         container.backgroundColor = .clear
-        let volume = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 160, height: 40))
+        let volume = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 160, height: 40))
         volume.alpha = 0.01
         volume.isUserInteractionEnabled = false
         container.addSubview(volume)
