@@ -1,0 +1,433 @@
+name: Checks
+
+# The slow checks, kept apart from the build so the app update never waits on them: the
+# simulator self-check (screenshots only when asked for) and the engine's HDR detection.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: Take screenshots of the main screens
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Simulator self-check
+    # Every push to main: runs the app's self-check in the iOS Simulator. Screenshots of the
+    # main screens (pushed to the `previews` branch) only when asked for: Actions > Checks >
+    # Run workflow with "Take screenshots" ticked, or [screens] in the commit message.
+    runs-on: xcode-27
+    timeout-minutes: 65
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Fetch the TMDB logo (attribution)
+        # TMDB's terms ask for its logo where its data is shown; fetched from TMDB's own brand
+        # page at build time. Without it the app shows the name in text instead.
+        run: |
+          dir=AtmosPlayer/Assets.xcassets/TMDBLogo.imageset
+          mkdir -p "$dir"
+          if curl -sfL -o "$dir/tmdb-logo.svg" "https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"; then
+            printf '%s' '{"images":[{"filename":"tmdb-logo.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true}}' > "$dir/Contents.json"
+          else
+            rm -rf "$dir"
+            echo "::warning::TMDB logo not downloaded; the app shows the name instead"
+          fi
+
+      - name: Resolve packages and patch the engine
+        # EngineBundle/patches holds engine fixes not yet upstream (HDR read from the HEVC
+        # parameter sets when the container has no colour tags).
+        run: |
+          xcodebuild -resolvePackageDependencies -project AtmosPlayer.xcodeproj -scheme AtmosPlayer -derivedDataPath build
+          bash EngineBundle/apply-patches.sh build/SourcePackages/checkouts/AetherEngine
+
+      - name: Build for the simulator
+        env:
+          TMDB_SECRET: ${{ secrets.TMDB_TOKEN }}
+          TRAKT_ID_SECRET: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_SECRET_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_SECRET: ${{ secrets.MDBLIST_KEY }}
+        run: |
+          # The TMDB read token (repo secret TMDB_TOKEN) goes into the app reversed and base64'd,
+          # so it isn't sitting in the binary as plain text. Masked so it never shows in the log.
+          # The optional Trakt and MDBList keys go in the same way.
+          scramble() { if [ -n "$1" ]; then printf %s "$1" | rev | base64 | tr -d '\n'; fi; }
+          TMDB_TOKEN_SCRAMBLED=$(scramble "$TMDB_SECRET")
+          TRAKT_ID_SCRAMBLED=$(scramble "$TRAKT_ID_SECRET")
+          TRAKT_SECRET_SCRAMBLED=$(scramble "$TRAKT_SECRET_SECRET")
+          MDBLIST_SCRAMBLED=$(scramble "$MDBLIST_SECRET")
+          for value in "$TMDB_TOKEN_SCRAMBLED" "$TRAKT_ID_SCRAMBLED" "$TRAKT_SECRET_SCRAMBLED" "$MDBLIST_SCRAMBLED"; do
+            if [ -n "$value" ]; then echo "::add-mask::$value"; fi
+          done
+          xcodebuild build \
+            -project AtmosPlayer.xcodeproj \
+            -scheme AtmosPlayer \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            -skipPackageUpdates \
+            -quiet \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            TEST_MEDIA_BASE="https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/TestMedia" \
+            TMDB_TOKEN="$TMDB_TOKEN_SCRAMBLED" \
+            TRAKT_CLIENT_ID="$TRAKT_ID_SCRAMBLED" \
+            TRAKT_CLIENT_SECRET="$TRAKT_SECRET_SCRAMBLED" \
+            MDBLIST_KEY="$MDBLIST_SCRAMBLED"
+
+      - name: Run the self-check
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime, ds in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in ds]
+          phones = [d for d in devices if d["name"].startswith("iPhone")]
+          pick = next((d for d in phones if "Pro" in d["name"] and "Max" not in d["name"]), phones[0])
+          print(pick["udid"])')
+          echo "Simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/AtmosPlayer.app
+          # Judged in its own step below. The simulator stays booted for the screenshots: re-booting
+          # one after shutdown hangs on this runner.
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" com.atmosplayer.app -selfCheck YES > selfcheck.log 2>&1 &
+          for i in $(seq 1 30); do grep -q "SELFCHECK" selfcheck.log && break; sleep 2; done
+          sleep 2
+          xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Screenshot screens
+        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        run: |
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/AtmosPlayer.app
+          mkdir -p shots
+          shot() {
+            screen=$1; wait=$2
+            xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+            xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen "$screen"
+            sleep "$wait"
+            xcrun simctl io "$UDID" screenshot "shots/$screen.png"
+          }
+          shot home 20
+          shot detail 20
+          shot stremio 8
+          shot search 8
+          shot search-results 14
+          shot home-trailer 30
+          shot detail-fallback 16
+          shot home-landscape 20
+          shot detail-landscape 20
+          # The downloads Live Activity: every look in the app's gallery, then the real Dynamic
+          # Island over another app. One launch plays the whole demo (see
+          # DownloadActivityController.runDemo). The app waits for a "go" file from here before
+          # each step, so every screenshot lands on the right step however slow it is.
+          # Light mode, so the black island stands out.
+          xcrun simctl ui "$UDID" appearance light
+          # Settings is slow to open the first time; open it once now, so the demo doesn't wait.
+          xcrun simctl launch "$UDID" com.apple.Preferences || true
+          sleep 10
+          xcrun simctl terminate "$UDID" com.apple.Preferences 2>/dev/null || true
+          xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          APPDATA=$(xcrun simctl get_app_container "$UDID" com.atmosplayer.app data)
+          mkdir -p "$APPDATA/tmp"
+          rm -f "$APPDATA"/tmp/island-go-* "$APPDATA/tmp/island.log"
+          ISLAND_LOG="$APPDATA/tmp/island.log"
+          : > island-shots.log
+          # No console: the app writes its log to a file (a console pipe can block the app).
+          xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen island
+          island_wait() {
+            # $1 = text the app logs, $2 = most seconds to wait
+            for _ in $(seq 1 $(( $2 * 2 ))); do
+              if grep -q "$1" "$ISLAND_LOG" 2>/dev/null; then return 0; fi
+              sleep 0.5
+            done
+            echo "::warning::island demo: '$1' not in the log after $2 s"
+          }
+          island_go() {
+            echo "ISLAND go $1 at $(date +%s.%N | cut -c1-12)" >> island-shots.log
+            touch "$APPDATA/tmp/island-go-$1"
+          }
+          island_wait "started id=" 60
+          sleep 3
+          echo "ISLAND shot island-gallery at $(date +%s.%N | cut -c1-12)" >> island-shots.log
+          xcrun simctl io "$UDID" screenshot shots/island-gallery.png
+          # A video of the real island from here on: stills often leave the island out, and can
+          # take a minute on this runner.
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force island-demo.mp4 &
+          REC=$!
+          sleep 2
+          island_go leave
+          island_wait "left the app" 40
+          # The island stays hidden over the Settings page the app opened; close Settings so the
+          # Home Screen shows. The app keeps running in the background.
+          xcrun simctl terminate "$UDID" com.apple.Preferences 2>/dev/null || true
+          echo "ISLAND Settings closed at $(date +%s.%N | cut -c1-12)" >> island-shots.log
+          sleep 7
+          island_go finish
+          # This simulator pauses the app soon after it leaves the screen and wakes it later, so
+          # the tick can take a while. The ring keeps moving on its own meanwhile.
+          island_wait "finished, sent" 90
+          sleep 5
+          island_go end
+          island_wait "ended state=" 60
+          sleep 4
+          kill -INT "$REC" 2>/dev/null || true
+          wait "$REC" 2>/dev/null || true
+          ls -la island-demo.mp4 || true
+          cp island-demo.mp4 shots/island-demo.mp4 2>/dev/null || true
+          xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          xcrun simctl ui "$UDID" appearance dark
+          cp "$ISLAND_LOG" island.log 2>/dev/null || : > island.log
+          cat island-shots.log >> island.log
+          # Why the app or its activity stops: RunningBoard, Live Activity and crash lines.
+          xcrun simctl spawn "$UDID" log show --last 6m --style compact --predicate \
+            'eventMessage CONTAINS[c] "atmosplayer" OR process CONTAINS[c] "activit" OR process == "chronod" OR subsystem CONTAINS[c] "activitykit"' \
+            > island-system-full.log 2>&1 || true
+          echo "system log lines: $(wc -l < island-system-full.log)"
+          grep -v 'compose failure' island-system-full.log | grep -iE 'atmosplayer|activit' \
+            | grep -iE 'terminat|suspend|kill|exit|crash|end|dismiss|remov|invalid|assertion|jetsam|watchdog|state|reason|fail|error' \
+            | tail -400 > shots/island-system.log || true
+          for f in $(ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i atmos | head -3); do
+            echo "=== crash report $f" >> shots/island-system.log
+            head -80 ~/Library/Logs/DiagnosticReports/"$f" >> shots/island-system.log
+          done
+          echo "Live Activity log:"
+          grep ISLAND island.log || echo "::warning::the island demo printed nothing"
+          cp island.log shots/island.log || true
+          xcrun simctl launch "$UDID" com.atmosplayer.app -previewScreen player
+          sleep 7
+          xcrun simctl io "$UDID" screenshot shots/player.png
+          sleep 8
+          xcrun simctl io "$UDID" screenshot shots/player-later.png
+          # The iPhone home screen, to check the app icon.
+          xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
+          sleep 4
+          xcrun simctl io "$UDID" screenshot shots/springboard.png
+          xcrun simctl shutdown "$UDID" || true
+          # The same screens on an iPad.
+          PAD=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime, ds in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in ds]
+          pads = [d for d in devices if d["name"].startswith("iPad")]
+          pick = next((d for d in pads if "Pro" in d["name"] and "11" in d["name"]), pads[0] if pads else None)
+          print(pick["udid"] if pick else "")')
+          if [ -n "$PAD" ]; then
+            echo "iPad simulator: $PAD"
+            xcrun simctl boot "$PAD"
+            xcrun simctl bootstatus "$PAD" -b
+            xcrun simctl ui "$PAD" appearance dark
+            xcrun simctl install "$PAD" build/Build/Products/Debug-iphonesimulator/AtmosPlayer.app
+            padshot() {
+              screen=$1; wait=$2; name=${3:-$1}
+              xcrun simctl terminate "$PAD" com.atmosplayer.app 2>/dev/null || true
+              xcrun simctl launch "$PAD" com.atmosplayer.app -previewScreen "$screen"
+              sleep "$wait"
+              xcrun simctl io "$PAD" screenshot "shots/ipad-$name.png"
+            }
+            padshot home 22
+            padshot detail 22
+            padshot stremio 8
+            padshot search 8
+            padshot player 7
+            # iPad apps can't force their own rotation, so the Simulator window is turned instead
+            # (Device > Rotate Right). Needs UI scripting; without it the shots stay portrait.
+            rotate() {
+              osascript -e "tell application \"System Events\" to tell process \"Simulator\" to click menu item \"$1\" of menu 1 of menu bar item \"Device\" of menu bar 1"                 || echo "::warning::could not rotate the iPad simulator ($1)"
+            }
+            open -a Simulator --args -CurrentDeviceUDID "$PAD" || true
+            sleep 10
+            rotate "Rotate Right"
+            sleep 3
+            padshot home-landscape 22
+            padshot detail-landscape 22
+            padshot player 7 player-landscape
+            rotate "Rotate Left"
+            xcrun simctl terminate "$PAD" com.atmosplayer.app 2>/dev/null || true
+          fi
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always() && (inputs.screenshots || contains(github.event.head_commit.message, '[screens]'))
+        with:
+          name: preview-screenshots
+          path: shots
+          if-no-files-found: warn
+
+      - name: Package the simulator app
+        # For running the app in a browser (appetize.io: upload this zip, it runs in an iPhone simulator).
+        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        run: |
+          cd build/Build/Products/Debug-iphonesimulator
+          ditto -c -k --sequesterRsrc --keepParent AtmosPlayer.app "$GITHUB_WORKSPACE/AtmosPlayer-simulator.zip"
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        with:
+          name: AtmosPlayer-simulator-app
+          path: AtmosPlayer-simulator.zip
+          if-no-files-found: warn
+
+      - name: Publish to the previews branch
+        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        run: |
+          cd shots
+          git init -q -b previews
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Screenshots of ${{ github.sha }}" > README.md
+          git add -A
+          git commit -qm "Screenshots of ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previews
+
+      - name: Self-check
+        # Pure-logic checks built into Debug builds (AtmosPlayer/SelfCheck.swift): the app runs
+        # them when launched with -selfCheck, prints SELFCHECK PASS / FAIL lines and quits. The
+        # step above runs it; this judges its output.
+        run: |
+          grep SELFCHECK selfcheck.log || true
+          grep "SELFCHECK FAIL" selfcheck.log | while IFS= read -r line; do echo "::error::$line"; done
+          grep -q "SELFCHECK PASS" selfcheck.log || { echo "::error::Self-check did not pass"; exit 1; }
+
+  hdr-test-media:
+    name: HDR test clips
+    # Synthetic test patterns (no third-party footage): grey patches at known brightness,
+    # encoded as HDR10 (PQ), HLG and Dolby Vision Profile 8.1. Published once to the
+    # "testmedia" release; the app's Links tab plays them to check HDR on the phone.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CLIPS_VERSION: "2"
+    steps:
+      - name: Skip when already published
+        id: check
+        run: |
+          notes=$(gh release view testmedia --json body -q '.body' 2>/dev/null || true)
+          if echo "$notes" | grep -q "clips v$CLIPS_VERSION)"; then echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Build HDR10 and HLG clips
+        if: steps.check.outputs.skip != '1'
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix fonts-dejavu-core
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          PQ="colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1:repeat-headers=1:log-level=error"
+          HLG="colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited:repeat-headers=1:log-level=error"
+          # clip OUT "a b c d" (8-bit limited luma per patch) "l1|l2|l3|l4" TITLE TRC X265PARAMS
+          clip() {
+            out=$1; values=$2; labels=$3; title=$4; trc=$5; params=$6; tag=$7
+            tagging=""
+            if [ "$tag" = "tag" ]; then tagging="setparams=color_primaries=bt2020:color_trc=$trc:colorspace=bt2020nc:range=tv,"; fi
+            read -r a b c d <<< "$values"
+            IFS='|' read -r l1 l2 l3 l4 <<< "$labels"
+            ffmpeg -hide_banner -loglevel error -y -f lavfi -i "color=c=black:s=1920x1080:r=24:d=10,format=yuv420p" \
+              -vf "geq=lum='if(between(Y,170,770)*between(mod(X,480),40,440), if(lt(X,480),$a, if(lt(X,960),$b, if(lt(X,1440),$c,$d))), if(between(Y,860,920)*between(mod(X+N*12,1920),0,160),$d,16))':cb=128:cr=128,
+                   drawtext=fontfile=$FONT:text='$title':x=60:y=70:fontsize=44:fontcolor=0x818181,
+                   drawtext=fontfile=$FONT:text='$l1':x=80:y=790:fontsize=38:fontcolor=0x818181,
+                   drawtext=fontfile=$FONT:text='$l2':x=560:y=790:fontsize=38:fontcolor=0x818181,
+                   drawtext=fontfile=$FONT:text='$l3':x=1040:y=790:fontsize=38:fontcolor=0x818181,
+                   drawtext=fontfile=$FONT:text='$l4':x=1520:y=790:fontsize=38:fontcolor=0x818181,
+                   ${tagging}format=yuv420p10le" \
+              -c:v libx265 -preset medium -crf 18 -pix_fmt yuv420p10le \
+              -color_primaries bt2020 -color_trc "$trc" -colorspace bt2020nc -x265-params "$params" "$out"
+          }
+          # PQ code values for 100, 203, 400 and 1000 nits; the 100-nit patch matches the text.
+          {
+          clip hdr10-test.mkv "127 143 159 181" "100 nits|203 nits|400 nits|1000 nits" \
+            "HDR10 - patches brighter than this text means HDR is on" smpte2084 "$PQ" tag
+          # The same picture with the HDR tags only inside the video stream, not in the MKV
+          # header: how many real releases are muxed.
+          clip hdr10-untagged-test.mkv "127 143 159 181" "100 nits|203 nits|400 nits|1000 nits" \
+            "HDR10 (stream tags only) - brighter patches means HDR is on" smpte2084 "$PQ"
+          clip dv-base.hevc "127 143 159 181" "100 nits|203 nits|400 nits|1000 nits" \
+            "Dolby Vision - patches brighter than this text means HDR is on" smpte2084 "$PQ" tag
+          # HLG signal at 50%, 75% (reference white), 90% and 100%.
+          clip hlg-test.mkv "126 180 213 235" "50 pct|75 pct = white|90 pct|100 pct" \
+            "HLG - patches brighter than this text means HDR is on" arib-std-b67 "$HLG" tag
+          ls -la *.mkv dv-base.hevc
+          for f in hdr10-test.mkv hdr10-untagged-test.mkv hlg-test.mkv; do
+            echo "== $f"
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries -of compact "$f"
+            mkvinfo "$f" | grep -i -A8 "colour" | head -12 || true
+          done
+          } 2>&1 | tee clips-log.txt
+      - name: Build Dolby Vision 8.1 clip
+        if: steps.check.outputs.skip != '1'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -eo pipefail
+          exec > >(tee -a clips-log.txt) 2>&1
+          echo "== Dolby Vision"
+          url=$(curl -sf https://api.github.com/repos/quietvoid/dovi_tool/releases/latest \
+            | python3 -c 'import json,sys; print([a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if "x86_64-unknown-linux-musl" in a["name"]][0])')
+          curl -sfL "$url" -o dovi.tar.gz && tar xzf dovi.tar.gz && chmod +x dovi_tool
+          printf '%s' '{"cm_version":"V40","profile":"8.1","length":240,"level6":{"max_display_mastering_luminance":1000,"min_display_mastering_luminance":1,"max_content_light_level":1000,"max_frame_average_light_level":400}}' > dv.json
+          ./dovi_tool generate -j dv.json -o RPU.bin
+          ./dovi_tool inject-rpu -i dv-base.hevc --rpu-in RPU.bin -o dv.hevc
+          mkvmerge -q -o dolby-vision-test.mkv --default-duration 0:24p dv.hevc
+          mkvinfo dolby-vision-test.mkv | grep -i -E "dolby|dovi|block addition" || true
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,color_transfer:stream_side_data -of compact dolby-vision-test.mkv || true
+      - name: Publish clips
+        if: steps.check.outputs.skip != '1'
+        run: |
+          gh release view testmedia >/dev/null 2>&1 || \
+            gh release create testmedia --title "HDR test clips" --notes "Synthetic HDR test patterns." --latest=false
+          gh release upload testmedia hdr10-test.mkv hdr10-untagged-test.mkv hlg-test.mkv clips-log.txt --clobber
+          if [ -f dolby-vision-test.mkv ]; then gh release upload testmedia dolby-vision-test.mkv --clobber; fi
+          gh release edit testmedia --notes "Synthetic HDR test patterns (clips v$CLIPS_VERSION): grey patches at known brightness in HDR10, HLG and Dolby Vision 8.1."
+
+  engine-hdr-probe:
+    name: Engine HDR detection
+    # Builds the engine's own probe tool with EngineBundle/patches applied and checks that the
+    # test clips are read as the HDR they are, including HDR10 tagged only inside the video stream.
+    needs: hdr-test-media
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build aetherctl with the patches
+        run: |
+          tag=$(git ls-remote --tags --refs https://github.com/superuser404notfound/AetherEngine \
+            | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "AetherEngine $tag"
+          git clone -q --depth 1 --branch "$tag" https://github.com/superuser404notfound/AetherEngine engine
+          bash EngineBundle/apply-patches.sh engine
+          swift build --package-path engine --product aetherctl
+
+      - name: Probe the HDR clips
+        run: |
+          base="https://github.com/${{ github.repository }}/releases/download/testmedia"
+          bin="$(swift build --package-path engine --show-bin-path)/aetherctl"
+          check() {
+            f=$1; want=$2
+            echo "== $f (want $want)"
+            "$bin" probe "$base/$f" > "probe-$f.txt" 2>&1 || true
+            grep -E "format:|colour:|HEVC parameter sets|HDR/DV" "probe-$f.txt" || cat "probe-$f.txt"
+            grep -qiE "format: +$want$" "probe-$f.txt" || { echo "::error::$f read as something other than $want"; fail=1; }
+          }
+          fail=0
+          check hdr10-untagged-test.mkv hdr10
+          check hdr10-test.mkv hdr10
+          check hlg-test.mkv hlg
+          check dolby-vision-test.mkv dolbyVision
+          exit $fail

@@ -37,7 +37,10 @@ Needs iOS 18 or later.
    - A private repo also builds, but uses your limited free Mac minutes (about 10 per build,
      counted 10x) and the built-in test stream button will not load.
 2. Open the repo's **Actions** tab. The "Build unsigned IPA" run starts on every push; you can
-   also start it with **Run workflow**.
+   also start it with **Run workflow**. It only builds and publishes the app, so it finishes
+   (and the SideStore update appears) as soon as the .ipa is ready. The slower simulator
+   self-check and HDR checks run separately under "Checks"; screenshots are taken only when
+   you tick **Take screenshots** there or put `[screens]` in the commit message.
 3. When it is green, open the run and download two artifacts:
    - `AtmosPlayer-unsigned-ipa` → unzip to get `AtmosPlayer.ipa`
    - `atmos-test-mkv` → unzip to get `atmos-test.mkv` (Dolby's Atmos demo sound in an MKV)
