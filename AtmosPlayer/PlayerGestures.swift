@@ -17,8 +17,8 @@ struct AdjustmentHUD: Equatable {
 }
 
 /// System volume and screen brightness. Volume goes through a hidden `MPVolumeView`, the only
-/// way an app may set it; having that view on screen also hides the system's volume overlay, so
-/// the player's own level indicator is the only one shown.
+/// way an app may set it. iOS 26 draws its own volume indicator whatever the app does, so the
+/// player shows no pill of its own for volume (only for brightness).
 @MainActor
 final class DeviceLevels {
     static let shared = DeviceLevels()
@@ -136,11 +136,9 @@ final class PlayerBrightness {
     }
 }
 
-/// A volume view that is in the visible window (so the system volume overlay stays away and the
-/// player's own level pill is the only one shown) but can't be seen: a 1-point container clips
-/// all but one nearly transparent point of it, and the slider's handle is removed. iOS shows its
-/// own overlay again when the volume view is entirely off screen, so it must stay within the
-/// screen. On iOS 26 the handle is a glass capsule that ignores a low alpha, hence the clipping.
+/// A volume view in the window, for setting the volume, that can't be seen: a 1-point container
+/// clips all but one nearly transparent point of it, and the slider's handle is removed. On
+/// iOS 26 the handle is a glass capsule that ignores a low alpha, hence the clipping.
 struct HiddenVolumeView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -169,7 +167,7 @@ struct HiddenVolumeView: UIViewRepresentable {
     }
 }
 
-/// The level pill shown while swiping (brightness on the left, volume on the right).
+/// The level pill shown while swiping the brightness (volume uses the system's indicator).
 struct AdjustmentHUDView: View {
     let hud: AdjustmentHUD
 

@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import MediaPlayer
 import AVFoundation
-import Combine
 import EngineBundle
 
 /// Full-screen player in the style of the Apple TV app: glass buttons, a bare centre
@@ -59,6 +58,8 @@ struct PlayerView: View {
     @State private var loadError: String?
     @State private var onlineSubtitles: [AddonSubtitle] = []
     @State private var addedSubtitleURLs: [String: Int] = [:]
+    /// A remembered online subtitle waiting for the addons' list (see `applyRememberedTracks`).
+    @State private var pendingOnlineSubtitle: TrackChoice.Subtitle?
     @State private var nextState: NextState = .idle
     /// Sleep timer: minutes until playback pauses, `SleepTimer.endOfEpisode`, or nil for off.
     @State private var sleepChoice: Int?
@@ -81,6 +82,11 @@ struct PlayerView: View {
     /// as soon as it arrives (or after a moment, if it never changes).
     @State private var playIntent: Bool?
     @State private var playIntentReset: Task<Void, Never>?
+    /// Bumped on every play / pause, for the button's little bounce.
+    @State private var playPulse = 0
+    /// The last tap on the left or right side, to tell a double tap (skip) from a single one.
+    @State private var lastSideTap: (at: Date, forward: Bool)?
+    @State private var pendingSideTap: Task<Void, Never>?
 
     enum NextState: Equatable {
         case idle
@@ -128,8 +134,7 @@ struct PlayerView: View {
                                 lifted: showControls && !locked,
                                 centerControls: centerRect, bottomControlsTop: bottomTop)
 
-                // On screen (one clipped, see-through point in the corner): iOS only keeps its own
-                // volume overlay away while the volume view is really in the visible window.
+                // The only way an app may set the volume (for the swipe on the right side).
                 HiddenVolumeView()
                     .frame(width: 1, height: 1)
                     .position(x: 0.5, y: 0.5)
@@ -142,7 +147,8 @@ struct PlayerView: View {
                     if boosting {
                         SpeedBoostPill().transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
-                    if let hud {
+                    // Volume shows only in the system's own indicator, which iOS always draws.
+                    if let hud, hud.kind == .brightness {
                         AdjustmentHUDView(hud: hud).transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
@@ -221,8 +227,6 @@ struct PlayerView: View {
             await load()
             await saveWhilePlaying()
         }
-        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume).dropFirst()
-            .receive(on: DispatchQueue.main)) { volumeChanged($0) }
         .onAppear {
             status.attach(engine)
             // Another title replacing this one (widget, Siri, a link) saves this one's place first.
@@ -305,7 +309,8 @@ struct PlayerView: View {
         switch which {
         case .tracks:
             TrackPickerPanel(engine: engine, onlineSubtitles: onlineSubtitles,
-                             addedSubtitleURLs: $addedSubtitleURLs, subtitleOffset: $subtitleOffset)
+                             addedSubtitleURLs: $addedSubtitleURLs, subtitleOffset: $subtitleOffset,
+                             memoryKey: trackKey)
         case .details:
             DebugOverlay(engine: engine, clock: engine.clock, torrent: torrent, item: item)
         case .settings:
@@ -323,16 +328,12 @@ struct PlayerView: View {
         let width = size.width
         return Color.clear
             .contentShape(Rectangle())
+            // One recogniser for every tap, so a tap in the middle acts at once instead of
+            // waiting to see whether a second tap follows; double taps are told apart by hand.
             .gesture(
-                SpatialTapGesture(count: 2)
-                    .onEnded { value in
-                        guard !locked else { return }
-                        let forward = value.location.x > width / 2
-                        skip(forward ? skipSeconds : -skipSeconds, flash: true)
-                    }
-                    .exclusively(before: SpatialTapGesture(count: 1).onEnded { value in
-                        singleTap(at: value.location, size: size)
-                    })
+                SpatialTapGesture(count: 1).onEnded { value in
+                    tapped(at: value.location, width: width, size: size)
+                }
             )
             .simultaneousGesture(
                 MagnifyGesture()
@@ -421,28 +422,46 @@ struct PlayerView: View {
         engine.setRate(rateBeforeBoost)
     }
 
-    /// One tap in the middle of the picture plays or pauses; anywhere else shows or hides the
-    /// controls. Pausing brings the controls up; playing again clears them off the picture.
-    private func singleTap(at point: CGPoint, size: CGSize) {
-        let middle = point.x > size.width * 0.3 && point.x < size.width * 0.7
-            && point.y > size.height * 0.25 && point.y < size.height * 0.75
-        guard middle, !locked, sidePanel == nil, hasStarted else {
+    /// A tap in the middle of the picture plays or pauses straight away. On the sides, a single
+    /// tap shows or hides the controls and a double tap skips (each further quick tap skips again).
+    private func tapped(at point: CGPoint, width: CGFloat, size: CGSize) {
+        if locked {
             toggleControls()
             return
         }
-        let resuming = !showsPlaying
-        togglePlayback()
-        if resuming {
-            hideTask?.cancel()
-            withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+        let middle = point.x > size.width * 0.3 && point.x < size.width * 0.7
+            && point.y > size.height * 0.25 && point.y < size.height * 0.75
+        if middle, sidePanel == nil, hasStarted {
+            pendingSideTap?.cancel()
+            lastSideTap = nil
+            middleTap()
+            return
+        }
+        let forward = point.x > width / 2
+        let now = Date()
+        if let last = lastSideTap, last.forward == forward, now.timeIntervalSince(last.at) < 0.3 {
+            pendingSideTap?.cancel()
+            lastSideTap = (now, forward)
+            skip(forward ? skipSeconds : -skipSeconds, flash: true)
+            return
+        }
+        lastSideTap = (now, forward)
+        pendingSideTap?.cancel()
+        pendingSideTap = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled else { return }
+            toggleControls()
         }
     }
 
-    /// The hardware volume buttons: the player's own level pill stands in for the system's.
-    private func volumeChanged(_ value: Float) {
-        guard swipeKind == nil else { return }
-        hud = AdjustmentHUD(kind: .volume, value: Double(value))
-        hideHUDSoon()
+    /// Pauses or plays from a tap on the picture: the controls come up so the button's change
+    /// shows, and after playing again they clear off the picture shortly after.
+    private func middleTap() {
+        let resuming = !showsPlaying
+        menuHeld = false
+        if !showControls { withAnimation(.easeOut(duration: 0.18)) { showControls = true } }
+        togglePlayback()
+        if resuming { scheduleHide(after: 0.9) }
     }
 
     private func toggleControls() {
@@ -452,10 +471,10 @@ struct PlayerView: View {
     }
 
     /// Hide the controls after a few seconds of no interaction while playing.
-    private func scheduleHide() {
+    private func scheduleHide(after seconds: Double = 4) {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             // VoiceOver can't tap the bare video to bring hidden controls back, so they stay up.
             guard !Task.isCancelled, engine.state == .playing, !scrubbing, sidePanel == nil, !menuHeld,
                   !UIAccessibility.isVoiceOverRunning else { return }
@@ -536,7 +555,9 @@ struct PlayerView: View {
 
     private func togglePlayback() {
         let play = !showsPlaying
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.snappy(duration: 0.22)) { playIntent = play }
+        playPulse += 1
         if status.state == .ended {
             replay(at: 0)
         } else if engine.needsForegroundVideoRestore {
@@ -571,13 +592,13 @@ struct PlayerView: View {
                     .font(.system(size: 54 * k, weight: .regular))
                     .frame(width: 84 * k, height: 84 * k)
                     .contentShape(Circle())
-                    .contentTransition(.symbolEffect(.replace.downUp, options: .speed(1.5)))
+                    .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp), options: .speed(1.6)))
+                    .symbolEffect(.bounce.down, options: .speed(1.5), value: playPulse)
                     // The buffering spinner takes this spot while it shows.
                     .opacity(isBusy && playIntent == nil ? 0 : 1)
                     .animation(.easeInOut(duration: 0.18), value: isBusy)
             }
             .buttonStyle(PressScaleButtonStyle(scale: 0.86))
-            .sensoryFeedback(.impact(weight: .light), trigger: playIntent) { _, new in new != nil }
             .accessibilityLabel(showsPlaying ? "Pause" : "Play")
             Button { skip(skipSeconds, flash: false) } label: {
                 Image(systemName: skipSymbol(back: false))
@@ -813,6 +834,9 @@ struct PlayerView: View {
         loadError = nil
         // The engine numbers added subtitles afresh on every load (5: a retry left them dead).
         addedSubtitleURLs = [:]
+        // The last title's online subtitles must not be picked for this one.
+        onlineSubtitles = []
+        pendingOnlineSubtitle = nil
         torrent.watch(item.stream)
         let loadingId = item.id
         var options = LoadOptions()
@@ -851,6 +875,7 @@ struct PlayerView: View {
             if speed != 1 { engine.setRate(speed) }
             if audioDelay != 0 { engine.setAudioDelay(audioDelay) }
             engine.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+            applyRememberedTracks()
         } catch is CancellationError {
             // A newer load replaced this one; not a failure.
         } catch {
@@ -902,7 +927,52 @@ struct PlayerView: View {
                 found.append(contentsOf: subs)
             }
         }
-        if item.id == id { onlineSubtitles = found }
+        if item.id == id {
+            onlineSubtitles = found
+            restoreOnlineSubtitle()
+        }
+    }
+
+    /// The movie or show your audio and subtitle picks are remembered for: a show's episodes share them.
+    private var trackKey: String { item.watch?.metaId ?? item.url.absoluteString }
+
+    /// Picks the audio track and subtitles you chose last time for this title.
+    private func applyRememberedTracks() {
+        guard let choice = TrackMemory.choice(for: trackKey) else { return }
+        if let audio = choice.audio, let track = TrackMemory.match(audio, in: engine.audioTracks),
+           track.id != engine.activeAudioTrackIndex {
+            engine.selectAudioTrack(index: track.id)
+        }
+        switch choice.subtitle {
+        case .off?:
+            if engine.isSubtitleActive { engine.clearSubtitle() }
+        case .embedded(let wanted)?:
+            if let track = TrackMemory.match(wanted, in: engine.subtitleTracks),
+               !(engine.isSubtitleActive && engine.activeSubtitleTrackIndex == track.id) {
+                engine.selectSubtitleTrack(index: track.id)
+            }
+        case .online?:
+            // Online subtitles arrive from the addons on their own time; whichever of the two
+            // (they, or the stream opening) comes last puts it on.
+            pendingOnlineSubtitle = choice.subtitle
+            restoreOnlineSubtitle()
+        case nil:
+            break
+        }
+    }
+
+    private func restoreOnlineSubtitle() {
+        guard case .online(let url, let language)? = pendingOnlineSubtitle,
+              loadedItemId == item.id, !onlineSubtitles.isEmpty else { return }
+        pendingOnlineSubtitle = nil
+        // The same link if the addon still offers it, else the first one in the same language.
+        guard let sub = onlineSubtitles.first(where: { $0.url == url })
+                ?? onlineSubtitles.first(where: { $0.lang == language }),
+              let link = URL(string: sub.url) else { return }
+        let track = engine.addExternalSubtitleTrack(
+            ExternalSubtitleTrack(url: link, name: "\(sub.languageName) (online)", language: sub.lang))
+        addedSubtitleURLs[sub.url] = track.id
+        engine.selectSubtitleTrack(index: track.id)
     }
 
     private func loadArtwork(into info: [String: Any], for id: UUID) async {

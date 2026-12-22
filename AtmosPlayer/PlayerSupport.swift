@@ -244,6 +244,8 @@ struct TrackPickerPanel: View {
     let onlineSubtitles: [AddonSubtitle]
     @Binding var addedSubtitleURLs: [String: Int]
     @Binding var subtitleOffset: Double
+    /// The movie or show your picks are remembered for (see `TrackMemory`).
+    var memoryKey: String?
 
     @State private var audio: [TrackInfo] = []
     @State private var subtitles: [TrackInfo] = []
@@ -263,15 +265,20 @@ struct TrackPickerPanel: View {
                          badge: track.isAtmos ? "ATMOS" : (track.isDTSX ? "DTS:X" : nil),
                          selected: activeAudio == track.id) {
                     engine.selectAudioTrack(index: track.id)
+                    if let memoryKey { TrackMemory.remember(audio: track, for: memoryKey) }
                 }
             }
 
             PanelSectionHeader(title: "Subtitles")
-            PanelRow(title: "Off", selected: !subtitleOn) { engine.clearSubtitle() }
+            PanelRow(title: "Off", selected: !subtitleOn) {
+                engine.clearSubtitle()
+                if let memoryKey { TrackMemory.remember(subtitle: .off, for: memoryKey) }
+            }
             ForEach(subtitles.filter { !addedTrackIds.contains($0.id) }) { track in
                 PanelRow(title: track.name, detail: TrackText.subtitleDetail(track),
                          selected: subtitleOn && activeSubtitle == track.id) {
                     engine.selectSubtitleTrack(index: track.id)
+                    if let memoryKey { TrackMemory.remember(subtitle: .embedded(.init(track)), for: memoryKey) }
                 }
             }
 
@@ -394,6 +401,7 @@ struct TrackPickerPanel: View {
     }
 
     private func select(_ sub: AddonSubtitle, name: String) {
+        if let memoryKey { TrackMemory.remember(subtitle: .online(url: sub.url, language: sub.lang), for: memoryKey) }
         if let existing = addedSubtitleURLs[sub.url] {
             engine.selectSubtitleTrack(index: existing)
             return
