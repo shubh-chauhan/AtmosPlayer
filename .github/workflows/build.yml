@@ -47,6 +47,18 @@ jobs:
             echo "::warning::TMDB logo not downloaded; the app shows the name instead"
           fi
 
+      - name: Reuse what earlier builds compiled
+        # The engine takes most of the build and rarely changes. Only compiler output and package
+        # checkouts are kept, never the built app: its Info.plist holds the (scrambled) keys.
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/CompilationCache.noindex
+            build/SourcePackages
+          key: ipa-compile-${{ github.run_id }}
+          restore-keys: ipa-compile-
+
       - name: Resolve packages and patch the engine
         # EngineBundle/patches holds engine fixes not yet upstream (HDR read from the HEVC
         # parameter sets when the container has no colour tags).
@@ -82,6 +94,7 @@ jobs:
             -derivedDataPath build \
             -skipPackageUpdates \
             -quiet \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -209,6 +222,16 @@ jobs:
           git add .
           git commit -qm "SideStore source for $VERSION"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" source
+
+      - name: Keep the compiled parts for the next build
+        # Last, so the update is already out.
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/CompilationCache.noindex
+            build/SourcePackages
+          key: ipa-compile-${{ github.run_id }}
 
   test-media:
     name: Atmos test MKV
