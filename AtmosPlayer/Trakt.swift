@@ -324,7 +324,7 @@ final class TraktAccount: ObservableObject {
     }
 
     /// "tt123:2:5" → (2, 5).
-    static func episodeNumbers(_ videoId: String) -> (Int, Int)? {
+    nonisolated static func episodeNumbers(_ videoId: String) -> (Int, Int)? {
         let parts = videoId.split(separator: ":")
         guard parts.count == 3, let season = Int(parts[1]), let episode = Int(parts[2]) else { return nil }
         return (season, episode)
