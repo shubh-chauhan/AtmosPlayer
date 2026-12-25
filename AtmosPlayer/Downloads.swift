@@ -366,8 +366,8 @@ extension DownloadStore: URLSessionDownloadDelegate {
         var message = error.localizedDescription
         if (error as NSError).code == NSURLErrorCancelled {
             // Deleted by you: its row is gone already, so nothing shows. Else iOS stopped it.
-            let reason = (error as NSError).userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int
-            message = reason == NSURLErrorCancelledReasonInsufficientDiskSpace ? "Not enough space" : "Interrupted"
+            let reason = (error as? URLError)?.backgroundTaskCancelledReason
+            message = reason == .insufficientSystemResources ? "Stopped by iOS: low on space or memory" : "Interrupted"
         }
         let shown = message
         Task { @MainActor in self.failed(id: id, message: shown) }
