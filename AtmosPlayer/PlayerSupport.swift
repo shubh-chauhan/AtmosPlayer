@@ -54,7 +54,9 @@ final class PlayerStatus: ObservableObject {
             .sink { [weak self] in self?.hasDuration = $0 }.store(in: &cancellables)
         engine.$audioDelivery.map { $0 == .droppedNoPipeline }.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] in self?.soundMissing = $0 }.store(in: &cancellables)
-        engine.$videoFormat.removeDuplicates().receive(on: RunLoop.main)
+        // What the mounted route really puts on the screen. The engine's `videoFormat` is decided
+        // before that and keeps saying Dolby Vision after a fallback to the HDR10 picture.
+        engine.$dynamicRangeState.map(\.videoFormat).removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] in self?.videoFormat = $0 }.store(in: &cancellables)
         engine.$sourceVideoFormat.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] in self?.sourceFormat = $0 }.store(in: &cancellables)
@@ -62,6 +64,10 @@ final class PlayerStatus: ObservableObject {
 
     /// "DOLBY VISION" / "HDR10" … for the badge next to the title; nil for plain SDR.
     var formatBadge: (text: String, warning: Bool)? {
+        // Before the first picture, and after a failure, nothing is on the screen: that isn't
+        // the same as "shown as SDR".
+        if case .error = state { return nil }
+        guard hasFirstFrame else { return nil }
         if sourceFormat != .sdr && videoFormat == .sdr {
             return ("\(VideoFormatName.short(sourceFormat)) AS SDR", true)
         }
@@ -448,8 +454,24 @@ struct PlayerSettingsPanel: View {
     @Binding var subtitleScale: Double
     @Binding var subtitleBackground: Bool
     @Binding var skipSeconds: Double
-    @AppStorage(VideoPreferences.dolbyVisionKey) private var dolbyVisionOn = true
+    /// The movie or show the Dolby Vision choice is kept for (see `TrackMemory`).
+    let memoryKey: String
+    @State private var dolbyVisionOn: Bool
     @State private var reloading = false
+    @State private var failed = false
+
+    init(engine: AetherEngine, speed: Binding<Float>, audioDelay: Binding<Double>, subtitleOffset: Binding<Double>,
+         subtitleScale: Binding<Double>, subtitleBackground: Binding<Bool>, skipSeconds: Binding<Double>, memoryKey: String) {
+        self.engine = engine
+        _speed = speed
+        _audioDelay = audioDelay
+        _subtitleOffset = subtitleOffset
+        _subtitleScale = subtitleScale
+        _subtitleBackground = subtitleBackground
+        _skipSeconds = skipSeconds
+        self.memoryKey = memoryKey
+        _dolbyVisionOn = State(initialValue: VideoPreferences.dolbyVisionOn(for: memoryKey))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -489,27 +511,54 @@ struct PlayerSettingsPanel: View {
                 .font(.subheadline)
                 .padding(.horizontal, 10)
 
-            PanelSectionHeader(title: "Video")
-            Toggle(isOn: Binding(get: { dolbyVisionOn }, set: { setDolbyVision($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Dolby Vision").font(.subheadline)
-                    Text(reloading ? "Applying…" : "Turn off to play a Dolby Vision file's HDR10 picture instead, if its colours look wrong.")
-                        .font(.caption).foregroundStyle(.white.opacity(0.5))
+            // Only for files that have Dolby Vision: on any other the switch did nothing but reload it.
+            if engine.sourceDVProfile != nil {
+                PanelSectionHeader(title: "Video")
+                Toggle(isOn: Binding(get: { dolbyVisionOn || !hasOtherPicture }, set: { setDolbyVision($0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Dolby Vision").font(.subheadline)
+                        Text(dolbyVisionNote).font(.caption).foregroundStyle(.white.opacity(0.5))
+                    }
                 }
+                .disabled(reloading || !hasOtherPicture)
+                .padding(.horizontal, 10)
             }
-            .disabled(reloading)
-            .padding(.horizontal, 10)
         }
+    }
+
+    /// Profile 5 has nothing but its Dolby Vision picture, so it can't be turned off.
+    private var hasOtherPicture: Bool { engine.sourceDolbyVisionBaseLayerPresentable }
+
+    private var dolbyVisionNote: String {
+        if reloading { return "Applying…" }
+        if !hasOtherPicture { return "This file only has a Dolby Vision picture, so it can't be turned off." }
+        if failed { return "Couldn't change it for this file." }
+        return "Turn off if this title's colours look wrong; it then plays its HDR10 or HLG picture. Kept for this title only."
     }
 
     private func setDolbyVision(_ on: Bool) {
         dolbyVisionOn = on
+        failed = false
         reloading = true
+        // Saved first, so a player that has to reopen the film follows it.
+        TrackMemory.remember(dolbyVision: on, for: memoryKey)
         Task {
-            _ = try? await engine.reloadAtCurrentPosition { options in
-                options.dolbyVisionHandling = on ? .automatic : .baseLayerOnly
+            defer { reloading = false }
+            do {
+                _ = try await engine.reloadAtCurrentPosition { options in
+                    options.dolbyVisionHandling = on ? .automatic : .baseLayerOnly
+                }
+            } catch is CancellationError {
+                // Another load took over; it follows the choice saved above.
+            } catch {
+                // Refused with the film still playing: say so. A film that stopped is reopened by
+                // the player, with the choice saved above.
+                if case .error = engine.state {} else {
+                    dolbyVisionOn = !on
+                    TrackMemory.remember(dolbyVision: !on, for: memoryKey)
+                    failed = true
+                }
             }
-            reloading = false
         }
     }
 
@@ -575,6 +624,18 @@ struct PlayerSettingsPanel: View {
 enum VideoPreferences {
     static let dolbyVisionKey = "video.dolbyVision"
     static var dolbyVisionOn: Bool { UserDefaults.standard.object(forKey: dolbyVisionKey) as? Bool ?? true }
+
+    /// Your choice for this title in the player, else the one in Settings.
+    @MainActor
+    static func dolbyVisionOn(for title: String) -> Bool {
+        TrackMemory.choice(for: title)?.dolbyVision ?? dolbyVisionOn
+    }
+
+    /// The engine's tone mapper needs iOS 26; before that the setting would do nothing.
+    static var toneMapSupported: Bool {
+        if #available(iOS 26, *) { return true }
+        return false
+    }
 
     /// HDR10 tone mapping target in nits; 0 (the default) is off.
     static let toneMapKey = "video.toneMapPeak"

@@ -247,10 +247,11 @@ struct DebugOverlay: View {
                 section("Video") {
                     row("Codec", videoSummary)
                     row("Picture", pictureSummary,
-                        highlight: engine.videoFormat != .sdr)
+                        highlight: shownFormat != .sdr)
                     if let conversion = engine.dolbyVisionConversion {
                         row("Dolby Vision", String(describing: conversion))
                     }
+                    if let layer = enhancementLayer { row("Enhancement", layer) }
                     if let processing = engine.activeVideoProcessing {
                         row("Tone map", processing.disabledReason.map { "Off: \($0)" }
                             ?? "\(Int(processing.sourcePeakNits)) → \(Int(processing.targetPeakNits)) nits",
@@ -275,8 +276,22 @@ struct DebugOverlay: View {
         }
     }
 
+    /// What is really on the screen (see `PlayerStatus`).
+    private var shownFormat: VideoFormat { engine.dynamicRangeState.videoFormat }
+
+    /// Whether a Profile 7 file's full enhancement layer adds to the picture.
+    private var enhancementLayer: String? {
+        guard engine.sourceDVProfile == 7, let state = engine.dolbyVisionFoldState else { return nil }
+        switch state {
+        case .active: return "Full (FEL), applied"
+        case .paused: return "Full (FEL), paused"
+        case .failed: return "Couldn't be applied"
+        default: return nil
+        }
+    }
+
     private var pictureSummary: String {
-        let shown = String(describing: engine.videoFormat)
+        let shown = String(describing: shownFormat)
         let source = String(describing: engine.sourceVideoFormat)
         var text = shown == source ? shown.uppercased() : "\(source.uppercased()) shown as \(shown.uppercased())"
         if let profile = engine.sourceDVProfile { text += " · Profile \(profile)" }
@@ -332,7 +347,7 @@ struct DebugOverlay: View {
         var parts: [String] = []
         if let codec = engine.sourceVideoCodecName { parts.append(codec.uppercased()) }
         if let profile = engine.sourceVideoStreamFormat?.profile { parts.append(profile) }
-        parts.append(String(describing: engine.videoFormat).uppercased())
+        parts.append(String(describing: shownFormat).uppercased())
         if let fps = engine.sourceVideoFrameRate, fps > 0 { parts.append(String(format: "%.3g fps", fps)) }
         if engine.sourceVideoBitrate > 0 { parts.append(formatSpeed(Double(engine.sourceVideoBitrate) / 8)) }
         if let container = engine.sourceContainerFormat { parts.append(container) }

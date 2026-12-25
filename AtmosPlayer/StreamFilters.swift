@@ -14,6 +14,8 @@ struct StreamTraits: Hashable {
     var languages: Set<StreamFilter> = []
     /// Size in GB, when the addon says it.
     var sizeGB: Double?
+    /// Torrent peers (seeders), when the addon says it.
+    var peers: Int?
 
     init(_ raw: String) {
         let text = raw.lowercased()
@@ -29,9 +31,13 @@ struct StreamTraits: Hashable {
         else if has("\(l)720p\(r)") { resolution = .r720 }
         else if has("\(l)(576p|480p|360p|sd|dvdrip|dvd)\(r)") { resolution = .rSD }
 
-        if has("\(l)(dv|dovi|dolby[ ._-]?vision)\(r)") { picture.insert(.dolbyVision) }
-        if has("\(l)(hdr10\\+|hdr10plus|hdr10p)") { picture.insert(.hdr10Plus) }
-        if has("\(l)(hdr|hdr10|hlg)\(r)") || !picture.isEmpty { picture.insert(.hdr) }
+        // Written together too: "DVHDR", "HDR10DV", "DoViP8", "10bitHDR", "HDR10bit". In
+        // "HDR10+DV" the plus only joins the two, so that one isn't HDR10+.
+        let dv = "(dv|dovi|dolby[ ._-]?vision)"
+        if has("(\(l)|(?<=hdr)|(?<=hdr10)|(?<=hdr10\\+))\(dv)(p[578])?(\(r)|(?=hdr))") { picture.insert(.dolbyVision) }
+        if has("hdr10(\\+(?!\(dv)\(r))|p\(r)|[ ._-]?plus\(r))") { picture.insert(.hdr10Plus) }
+        if has("(\(l)|(?<=bit)|(?<=2160p)|(?<=4k)|(?<=dv)|(?<=dovi))(hdr|hdr10|hlg|pq10)(\(r)|(?=(10)?bit)|(?=\(dv)))")
+            || !picture.isEmpty { picture.insert(.hdr) }
         if picture.isEmpty { picture.insert(.sdr) }
 
         if has("atmos") { audio.insert(.atmos) }
@@ -65,7 +71,25 @@ struct StreamTraits: Hashable {
            let value = Double(ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: ".")) {
             sizeGB = ns.substring(with: match.range(at: 2)).hasPrefix("g") ? value : value / 1024
         }
+        for pattern in Self.peerPatterns {
+            guard let match = pattern.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { continue }
+            let number = ns.substring(with: match.range(at: 1))
+            let thousands = match.range(at: 2).location != NSNotFound
+            // "1,234" is a thousand; "1.2k" a decimal.
+            peers = thousands
+                ? Double(number.replacingOccurrences(of: ",", with: ".")).flatMap { Int(exactly: ($0 * 1000).rounded()) }
+                : Int(number.filter(\.isNumber))
+            break
+        }
     }
+
+    /// How addons write the count: "👤 89" (Torrentio and most others), "Seeders: 89", "89 seeders".
+    private static let peerPatterns = [
+        "(?:👤|👥|🌱)\\x{FE0F}?\\s*:?\\s*(\\d+(?:[.,]\\d+)*)(?:\\s?(k)\\b)?",
+        "\\bseed(?:er)?s?\\s*[:=]\\s*(\\d+(?:[.,]\\d+)*)(?:\\s?(k)\\b)?",
+        "\\bpeers?\\s*[:=]\\s*(\\d+(?:[.,]\\d+)*)(?:\\s?(k)\\b)?",
+        "\\b(\\d+(?:[.,]\\d+)*)(?:\\s?(k))?\\s*(?:seeders?|peers?)\\b",
+    ].map { try! NSRegularExpression(pattern: $0) }
 
     private static let sizePattern = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*(gb|gib|mb|mib)\\b")
 
@@ -189,15 +213,33 @@ enum StreamFilter: String, CaseIterable, Identifiable, Hashable {
 }
 
 enum StreamSort: String, CaseIterable, Identifiable {
-    case addon, quality, size, sizeSmall
+    case addon, quality, peers, size, sizeSmall
+    static let key = "streams.sort"
     var id: String { rawValue }
     var label: String {
         switch self {
         case .addon: return "Addon order"
         case .quality: return "Best quality"
+        case .peers: return "Most peers"
         case .size: return "Largest first"
         case .sizeSmall: return "Smallest first"
         }
+    }
+
+    /// `list` in this order. Equal ones keep the addon's order, and streams whose size or peers
+    /// the addon doesn't say go last.
+    func sorted<T>(_ list: [T], traits: (T) -> StreamTraits) -> [T] {
+        let value: (StreamTraits) -> Double
+        switch self {
+        case .addon: return list
+        case .quality: value = { Double($0.qualityScore) }
+        case .peers: value = { Double($0.peers ?? -1) }
+        case .size: value = { $0.sizeGB ?? -1 }
+        case .sizeSmall: value = { -($0.sizeGB ?? .infinity) }
+        }
+        return list.enumerated().map { (offset: $0.offset, element: $0.element, value: value(traits($0.element))) }
+            .sorted { ($0.value, -$0.offset) > ($1.value, -$1.offset) }
+            .map(\.element)
     }
 }
 

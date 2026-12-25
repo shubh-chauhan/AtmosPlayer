@@ -3,7 +3,8 @@ import Combine
 import Network
 
 /// Every addon's streams for what is playing, inside the player: pick one and it carries on from
-/// the same place. Best first, within your saved filters.
+/// the same place. In the order chosen in the stream list (best first unless you changed it),
+/// within your saved filters.
 struct PlayerStreamsPanel: View {
     let video: VideoRef
     let current: SavedStream?
@@ -58,9 +59,8 @@ struct PlayerStreamsPanel: View {
         }
         // Your filters, unless nothing passes them.
         let passing = all.filter { StreamFilter.matches($0.stream.traits, selected: selected) }
-        choices = (passing.isEmpty ? all : passing).enumerated().sorted {
-            ($0.element.stream.traits.qualityScore, -$0.offset) > ($1.element.stream.traits.qualityScore, -$1.offset)
-        }.map(\.element)
+        let saved = UserDefaults.standard.string(forKey: StreamSort.key).flatMap(StreamSort.init) ?? .addon
+        choices = (saved == .addon ? .quality : saved).sorted(passing.isEmpty ? all : passing) { $0.stream.traits }
         loading = false
     }
 }

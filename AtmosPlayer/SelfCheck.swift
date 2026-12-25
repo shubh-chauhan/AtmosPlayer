@@ -514,6 +514,28 @@ enum SelfCheck {
             expect(saved.renewed(in: old) == nil, "the dead link itself isn't a new one")
         } else { expect(false, "streams decode") }
 
+        // HDR formats, however the release name joins them.
+        func picture(_ text: String) -> Set<StreamFilter> { StreamTraits(text).picture }
+        for name in ["2160p DVHDR", "HDR10DV", "HDR10+DV", "DoViP8 HDR", "Dolby.Vision"] {
+            expect(picture(name) == [.dolbyVision, .hdr], "\(name) is Dolby Vision")
+        }
+        for name in ["HDR10+", "HDR10 Plus", "HDR10Plus", "HDR10P"] {
+            expect(picture(name) == [.hdr10Plus, .hdr], "\(name) is HDR10+")
+        }
+        for name in ["HDR10bit", "10bitHDR", "HLG", "HDR10"] { expect(picture(name) == [.hdr], "\(name) is HDR") }
+        for name in ["HDRip 720p", "DVDRip", "WEB-DL 1080p"] { expect(picture(name) == [.sdr], "\(name) is SDR") }
+
+        // Peers, and the order they give: unknown last, the addon's order on a tie.
+        func peers(_ text: String) -> Int? { StreamTraits(text).peers }
+        expect(peers("Movie 2160p\n👤 89 💾 14.2 GB ⚙️ Site") == 89 && peers("👤 0 💾 1 GB") == 0, "peers from the 👤 line")
+        expect(peers("Seeders: 1,234") == 1234 && peers("1.2k seeders") == 1200 && peers("45 peers") == 45, "peers in words")
+        expect(peers("Movie 2160p 20 GB") == nil && peers("👤 99999999999999999999999k") == nil, "no usable count, no peers")
+        let listed = ["A 👤 5", "B", "C 👤 90", "D 👤 5"]
+        expect(StreamSort.peers.sorted(listed) { StreamTraits($0) } == ["C 👤 90", "A 👤 5", "D 👤 5", "B"], "most peers first")
+        expect(StreamSort.addon.sorted(listed) { StreamTraits($0) } == listed, "addon order is left alone")
+        let sized = ["A 2 GB", "B", "C 700 MB"]
+        expect(StreamSort.sizeSmall.sorted(sized) { StreamTraits($0) } == ["C 700 MB", "A 2 GB", "B"], "smallest first, unknown last")
+
         func languages(_ title: String) -> Set<StreamFilter> {
             streams("[{\"name\":\"\(title)\",\"url\":\"https://a.example/1\"}]").first?.traits.languages ?? []
         }

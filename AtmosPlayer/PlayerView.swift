@@ -359,7 +359,8 @@ struct PlayerView: View {
         case .settings:
             PlayerSettingsPanel(engine: engine, speed: $speed, audioDelay: $audioDelay,
                                 subtitleOffset: $subtitleOffset, subtitleScale: $subtitleScale,
-                                subtitleBackground: $subtitleBackground, skipSeconds: $skipSeconds)
+                                subtitleBackground: $subtitleBackground, skipSeconds: $skipSeconds,
+                                memoryKey: trackKey)
         case .chapters:
             ChapterListPanel(engine: engine) { closePanel() }
         case .streams:
@@ -949,10 +950,8 @@ struct PlayerView: View {
         options.httpHeaders = item.headers
         options.preferredAudioLanguages = AudioPreferences.languages
         options.preferredSubtitleLanguages = SubtitlePreferences.autoLanguages
-        // Picture: Dolby Vision and HDR10 / HLG as the screen shows them.
-        options.panelPresentsDolbyVision = DisplayCapabilities.dolbyVision
-        options.panelIsInHDRMode = DisplayCapabilities.hdr
-        options.dolbyVisionHandling = VideoPreferences.dolbyVisionOn ? .automatic : .baseLayerOnly
+        // Picture: the engine asks the screen itself what it can show (Dolby Vision, HDR10, HLG).
+        options.dolbyVisionHandling = VideoPreferences.dolbyVisionOn(for: trackKey) ? .automatic : .baseLayerOnly
         // Sound: TrueHD Atmos and DTS:X keep their heights (7.1.4, spatialised on AirPods).
         options.objectAudioRendering = AudioPreferences.objectAudioOn ? .render(.l714) : .off
         // Optional: map HDR10 mastered brighter than this screen to its real peak.

@@ -21,7 +21,7 @@ struct StreamsView: View {
     @State private var results: [AddonResult] = []
     @State private var loading = true
     @AppStorage(StreamFilterStore.key) private var savedFilters = ""
-    @AppStorage("streams.sort") private var sort: StreamSort = .addon
+    @AppStorage(StreamSort.key) private var sort: StreamSort = .addon
 
     /// Selected chips, kept between titles like Stremio's filters.
     private var selectedFilters: Binding<Set<StreamFilter>> {
@@ -44,22 +44,7 @@ struct StreamsView: View {
 
     private func visible(_ result: AddonResult) -> [StremioStream] {
         let selected = StreamFilterStore.decode(savedFilters)
-        var list = result.streams.filter { StreamFilter.matches($0.traits, selected: selected) }
-        switch sort {
-        case .addon: break
-        case .quality:
-            list = list.enumerated().sorted {
-                ($0.element.traits.qualityScore, -$0.offset) > ($1.element.traits.qualityScore, -$1.offset)
-            }.map(\.element)
-        case .size:
-            list = list.enumerated().sorted {
-                ($0.element.traits.sizeGB ?? -1, -$0.offset) > ($1.element.traits.sizeGB ?? -1, -$1.offset)
-            }.map(\.element)
-        case .sizeSmall:
-            list = list.enumerated().sorted {
-                ($0.element.traits.sizeGB ?? .infinity, $0.offset) < ($1.element.traits.sizeGB ?? .infinity, $1.offset)
-            }.map(\.element)
-        }
+        let list = sort.sorted(result.streams.filter { StreamFilter.matches($0.traits, selected: selected) }) { $0.traits }
         // The stream played last time goes first, marked, as in Stremio.
         return list.filter { isLast($0, addonId: result.id) } + list.filter { !isLast($0, addonId: result.id) }
     }

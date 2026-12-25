@@ -27,6 +27,8 @@ struct TrackChoice: Codable, Equatable {
 
     var audio: Track?
     var subtitle: Subtitle?
+    /// Dolby Vision on or off for this title; nil follows Settings.
+    var dolbyVision: Bool?
     var updated = Date()
 }
 
@@ -43,6 +45,11 @@ enum TrackMemory {
 
     static func remember(subtitle: TrackChoice.Subtitle, for title: String) {
         update(title) { $0.subtitle = subtitle }
+    }
+
+    /// Kept only while it differs from Settings, so a title doesn't hold on to an old default.
+    static func remember(dolbyVision on: Bool, for title: String) {
+        update(title) { $0.dolbyVision = on == VideoPreferences.dolbyVisionOn ? nil : on }
     }
 
     /// The track in `tracks` that best matches the remembered one, or nil if none is close.
