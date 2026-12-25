@@ -399,7 +399,9 @@ jobs:
     name: Engine HDR detection
     # Builds the engine's own probe tool with EngineBundle/patches applied and checks that the
     # test clips are read as the HDR they are, including HDR10 tagged only inside the video stream.
-    needs: hdr-test-media
+    # After the self-check, pass or fail: GitHub often has only one free Mac machine.
+    needs: [hdr-test-media, preview]
+    if: ${{ !cancelled() && needs.hdr-test-media.result == 'success' }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
