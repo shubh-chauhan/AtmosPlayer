@@ -6,6 +6,9 @@
 set -euo pipefail
 engine="$1"
 here="$(cd "$(dirname "$0")" && pwd)"
+# The checkout may come from an earlier build with other patches in it (build.yml keeps it).
+git -C "$engine" checkout -q -- .
+git -C "$engine" clean -fdq
 for patch in "$here"/patches/*.patch; do
   name=$(basename "$patch")
   if git -C "$engine" apply --reverse --check "$patch" 2>/dev/null; then

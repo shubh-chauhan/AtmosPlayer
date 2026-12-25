@@ -375,11 +375,32 @@ final class HomeFeed: ObservableObject {
     func load(force: Bool = false) async {
         if force { CatalogCache.staleBefore = Date() }
         if !force, let lastLoad, Date().timeIntervalSince(lastLoad) < 30 * 60, !isEmpty { return }
-        guard !loading else { return }
+        guard !loading else {
+            // The region changed while the old one's rows load: they are fetched again after it.
+            if force { again = true }
+            return
+        }
         loading = true
-        defer { loading = false }
+        await fetchAll()
+        loading = false
+        if again {
+            again = false
+            await load(force: true)
+        }
+    }
 
+    private var again = false
+
+    private func fetchAll() async {
         var results = await Self.fetch(Self.topSpecs + Self.restSpecs)
+        // A row that got no answer keeps its saved titles, and Home is asked for again.
+        var complete = true
+        for spec in Self.topSpecs + Self.restSpecs where (results[spec.id] ?? []).isEmpty {
+            if let saved = spec.source.cached(), !saved.isEmpty {
+                results[spec.id] = saved
+                complete = false
+            }
+        }
         // TMDB unreachable (or the token rejected): Cinemeta's rows instead, so Home isn't bare.
         if TMDB.isConfigured,
            (Self.topSpecs + Self.restSpecs).filter(\.source.needsTMDB).allSatisfy({ (results[$0.id] ?? []).isEmpty }) {
@@ -395,7 +416,7 @@ final class HomeFeed: ObservableObject {
             return
         }
         failed = false
-        lastLoad = Date()
+        lastLoad = complete ? Date() : nil
         let newHero = Self.heroItems(Self.heroPools { results[$0] ?? [] }).filter { !artless.contains($0.id) }
         withAnimation(.easeOut(duration: 0.25)) {
             if newHero.map(\.id) != hero.map(\.id) { hero = newHero }

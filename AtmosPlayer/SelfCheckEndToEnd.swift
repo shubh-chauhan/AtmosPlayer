@@ -32,6 +32,12 @@ enum EndToEnd {
         expect(account.signedIn && account.lastError == nil && account.lastSync != nil, "signs in and syncs: \(account.lastError ?? "")")
         expect(addons.addons.contains { $0.id == "fake.addon" } && addons.addons.contains { $0.id == "fake.account" },
                "the account's addon joins the one added here")
+        expect(addons.addons.first { $0.id == "fake.addon" }?.base.hasSuffix("/key%7Cvalue") == true, "your own settings of an addon stay after a sync")
+        let twice = addons.addons.filter { $0.manifest.id == "fake.twice" }
+        expect(twice.map(\.id) == ["fake.twice", "fake.twice#2"], "one addon set up twice shows twice: \(twice.map(\.id))")
+        if let raw = twice.first {
+            expect((try? await StremioClient.streams(raw, type: "series", id: "tt100:1:2"))?.count == 2, "an account link with a raw | finds episodes")
+        }
         expect(watch.resumePosition(for: "tt100:1:2") == 600, "Continue Watching comes in at 10 minutes")
 
         // Progress goes back, without losing the rest of the item.
@@ -184,8 +190,19 @@ final class FakeStremio: URLProtocol {
             guard body["password"] as? String == "test" else { return answer(200, ["error": ["code": 3, "message": "Wrong password"] as [String: Any]]) }
             answer(200, ["result": ["authKey": "session", "user": ["email": body["email"] as? String ?? ""]] as [String: Any]])
         case "addonCollectionGet":
-            answer(200, ["result": ["addons": [["transportUrl": "https://account.example.test/manifest.json",
-                                                "manifest": ["id": "fake.account", "name": "Account", "version": "1.0.0", "types": ["movie"], "resources": ["catalog"], "catalogs": [Any]()] as [String: Any]] as [String: Any]]]])
+            func entry(_ id: String, _ url: String) -> [String: Any] {
+                ["transportUrl": url, "manifest": ["id": id, "name": id, "version": "1.0.0", "types": ["movie"], "resources": ["catalog"],
+                                                   "catalogs": [Any]()] as [String: Any]]
+            }
+            answer(200, ["result": ["addons": [
+                entry("fake.account", "https://account.example.test/manifest.json"),
+                // The same addon as the one pasted in the app, with other settings.
+                entry("fake.addon", "https://\(Self.addonHost)/other/manifest.json"),
+                entry("fake.twice", "https://\(Self.addonHost)/key|value/manifest.json"),
+                entry("fake.twice", "https://\(Self.addonHost)/second/manifest.json"),
+                // Broken entries must not bring the app down.
+                ["transportUrl": "https://broken.example.test/manifest.json", "manifest": NSNull()] as [String: Any],
+            ]]])
         case "datastoreGet":
             let ids = body["ids"] as? [String] ?? []
             let all = body["all"] as? Bool ?? false

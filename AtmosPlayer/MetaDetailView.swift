@@ -49,6 +49,7 @@ struct MetaDetailView: View {
     @State private var seasons: [Int] = []
     /// Episode ids in the addon's own order: what Stremio's watched field is indexed by.
     @State private var addonVideoIds: [String] = []
+    @State private var enriched = false
     /// The details in memory at the start were fresh, so they aren't asked for again.
     @State private var fresh = false
     @State private var loaded = false
@@ -844,7 +845,11 @@ struct MetaDetailView: View {
     }
 
     private func load() async {
-        guard !loaded else { return }
+        guard !loaded else {
+            // Left before the other sources answered.
+            if let meta { await enrich(meta) }
+            return
+        }
         let found: StremioMeta
         if fresh, let meta {
             found = meta
@@ -863,7 +868,7 @@ struct MetaDetailView: View {
             orderedVideos = ordered
             seasons = Self.seasons(in: ordered)
             // From the saved copy: `found` may already have episodes other sources added.
-            addonVideoIds = await MetaResolver.savedVideoIds(type: ref.type, id: ref.id) ?? found.videos.map(\.id)
+            addonVideoIds = await MetaResolver.savedVideoIds(type: ref.type, id: ref.id) ?? []
             withAnimation(.smooth(duration: 0.45)) { meta = found }
         }
         loaded = true
@@ -873,10 +878,17 @@ struct MetaDetailView: View {
             watched.reconcile(metaId: ref.id, videoIds: addonVideoIds)
         }
 
-        // Fill what Cinemeta left out (synopsis, genres, cast, episode stills…) from the other
-        // sources, after the page is already showing.
-        guard let richer = await MetaResolver.enrichIfThin(found, ref: ref, addons: addons.addons),
-              !Task.isCancelled else { return }
+        await enrich(found)
+    }
+
+    /// Fills what Cinemeta left out (synopsis, genres, cast, episode stills…) from the other
+    /// sources, after the page is already showing.
+    private func enrich(_ found: StremioMeta) async {
+        guard !enriched else { return }
+        let answer = await MetaResolver.enrichIfThin(found, ref: ref, addons: addons.addons)
+        guard !Task.isCancelled else { return }
+        enriched = true
+        guard let richer = answer else { return }
         if richer.videos.count != found.videos.count {
             let ordered = EpisodeQueue.ordered(richer.videos)
             let seen = Self.seasons(in: ordered)

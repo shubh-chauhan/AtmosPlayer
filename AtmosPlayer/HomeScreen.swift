@@ -155,6 +155,10 @@ struct HomeScreen: View {
             .modifier(BrowseDestinations(zoom: zoom))
             .environment(\.zoomNamespace, zoom)
             .task { await Task { await feed.load() }.value }
+            // Rows kept from last time are renewed when the connection is back.
+            .onReceive(Connection.shared.$online.removeDuplicates().dropFirst()) { online in
+                if online { Task { await feed.load() } }
+            }
             .task(id: watch.entries.first?.ref.metaId) {
                 let latest = watch.entries.first
                 await Task { await feed.loadSuggestion(from: latest) }.value
@@ -287,11 +291,17 @@ struct HomeScreen: View {
         guard startingId == nil else { return }
         startingId = video.videoId
         defer { startingId = nil }
+        let playing = coordinator.current?.id, depth = path.count
         let queue = await QuickPlay.queue(after: video, addons: addons)
-        if var item = await QuickPlay.resolve(video: video, queue: queue, addons: addons) {
+        let found = await QuickPlay.resolve(video: video, queue: queue, addons: addons)
+        // Something else was opened while the addons were asked: that one stays.
+        guard coordinator.current?.id == playing, path.count == depth else { return }
+        if var item = found {
             item.startOver = startOver
             coordinator.play(item)
         } else {
+            // Asked for by the widget during another film: the list must not open behind it.
+            coordinator.current = nil
             path.append(StreamsRoute(video: video, queue: queue, startOver: startOver))
         }
     }
@@ -1215,8 +1225,8 @@ struct CatalogGridScreen: View {
         }
         emptyPages = 0
         offset += step
-        let known = Set(items.map(\.id))
-        let fresh = page.filter { !known.contains($0.id) && $0.poster != nil }
+        var known = Set(items.map(\.id))
+        let fresh = page.filter { $0.poster != nil && known.insert($0.id).inserted }
         if fresh.isEmpty { exhausted = true }
         items.append(contentsOf: fresh)
     }

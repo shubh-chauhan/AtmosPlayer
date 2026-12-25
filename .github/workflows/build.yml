@@ -155,6 +155,13 @@ jobs:
         run: |
           VERSION="0.1.${{ github.run_number }}"
           NOTES=$(git log -1 --pretty=%s)
+          # An old run started again must not replace a newer update.
+          LIVE=$(curl -fsS "https://raw.githubusercontent.com/${{ github.repository }}/source/source.json" \
+            | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["apps"][0]["versions"][0]["buildVersion"]))' || echo 0)
+          if [ "$LIVE" -gt "${{ github.run_number }}" ]; then
+            echo "::warning::Build $LIVE is already published; this older one is left out"
+            exit 0
+          fi
           gh release view sidestore >/dev/null 2>&1 || \
             gh release create sidestore --title "Latest build" --notes "The newest Atmos Player build, for SideStore." --latest
           # The fixed "latest" link, for Sideloadly. SideStore downloads from the source branch

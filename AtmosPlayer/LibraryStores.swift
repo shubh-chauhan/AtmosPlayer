@@ -100,6 +100,8 @@ final class AddonStore: ObservableObject {
     private struct Stored: Codable {
         let url: String
         let manifest: Data
+        /// Set only for a second copy of an addon (see `InstalledAddon.id`).
+        var id: String?
     }
 
     /// The app's one store, for work that starts outside a screen (a download's new link).
@@ -114,8 +116,9 @@ final class AddonStore: ObservableObject {
             var loaded: [InstalledAddon] = []
             for entry in stored {
                 guard let manifest = try? JSONDecoder().decode(StremioManifest.self, from: entry.manifest) else { continue }
-                loaded.append(InstalledAddon(transportURL: entry.url, manifest: manifest))
-                manifestCache[manifest.id] = entry.manifest
+                let addon = InstalledAddon(transportURL: entry.url, manifest: manifest, id: entry.id)
+                loaded.append(addon)
+                manifestCache[addon.id] = entry.manifest
             }
             addons = loaded
         }
@@ -143,6 +146,8 @@ final class AddonStore: ObservableObject {
         // Installed by hand: it stays, even when the account stops listing it.
         let fromAccount = (UserDefaults.standard.stringArray(forKey: accountIdsKey) ?? []).filter { $0 != manifest.id }
         UserDefaults.standard.set(fromAccount, forKey: accountIdsKey)
+        let byHand = UserDefaults.standard.stringArray(forKey: byHandKey) ?? []
+        if !byHand.contains(manifest.id) { UserDefaults.standard.set(byHand + [manifest.id], forKey: byHandKey) }
         if let index = addons.firstIndex(where: { $0.id == manifest.id }) {
             addons[index] = addon
         } else {
@@ -157,14 +162,24 @@ final class AddonStore: ObservableObject {
     func adoptAccountAddons(_ collection: [(url: String, manifest: Data)]) {
         var adopted: [InstalledAddon] = []
         let removed = Set(UserDefaults.standard.stringArray(forKey: removedKey) ?? [])
+        let byHand = Set(UserDefaults.standard.stringArray(forKey: byHandKey) ?? [])
+        var copies: [String: Int] = [:]
         for entry in collection {
             guard let url = URL(string: entry.url), let host = url.host?.lowercased(),
                   host != "127.0.0.1", host != "localhost",
-                  let manifest = try? JSONDecoder().decode(StremioManifest.self, from: entry.manifest),
-                  !removed.contains(manifest.id),
-                  !adopted.contains(where: { $0.id == manifest.id }) else { continue }
-            adopted.append(InstalledAddon(transportURL: entry.url, manifest: manifest))
-            manifestCache[manifest.id] = entry.manifest
+                  let manifest = try? JSONDecoder().decode(StremioManifest.self, from: entry.manifest) else { continue }
+            // The same addon can be in the account twice, set up in two ways: both are kept.
+            let copy = copies[manifest.id, default: 0] + 1
+            copies[manifest.id] = copy
+            let addon = InstalledAddon(transportURL: entry.url, manifest: manifest, id: copy > 1 ? "\(manifest.id)#\(copy)" : nil)
+            guard !removed.contains(addon.id) else { continue }
+            // Installed here by hand, with your own settings in its link: that copy stays.
+            if byHand.contains(addon.id), let mine = addons.first(where: { $0.id == addon.id }) {
+                adopted.append(mine)
+                continue
+            }
+            adopted.append(addon)
+            manifestCache[addon.id] = entry.manifest
         }
         guard !adopted.isEmpty else { return }
         // One that the account listed last time and no longer does was uninstalled in Stremio.
@@ -172,7 +187,7 @@ final class AddonStore: ObservableObject {
         let extras = addons.filter { local in
             !adopted.contains { $0.id == local.id } && !previous.contains(local.id)
         }
-        UserDefaults.standard.set(adopted.map(\.id), forKey: accountIdsKey)
+        UserDefaults.standard.set(adopted.map(\.id).filter { !byHand.contains($0) }, forKey: accountIdsKey)
         // Your own order from the Stremio tab, once you changed it; new ones go last.
         let order = UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []
         let merged = Self.sorted(adopted + extras, by: order, id: \.id)
@@ -197,6 +212,8 @@ final class AddonStore: ObservableObject {
     private let removedKey = "addons.removed"
     /// Ids the account listed at the last sync, so one uninstalled in Stremio goes here too.
     private let accountIdsKey = "addons.fromAccount"
+    /// Ids installed from a link here: a sync never puts the account's version over them.
+    private let byHandKey = "addons.byHand"
 
     func remove(at offsets: IndexSet) {
         var removed = UserDefaults.standard.stringArray(forKey: removedKey) ?? []
@@ -205,6 +222,8 @@ final class AddonStore: ObservableObject {
             if !removed.contains(addons[index].id) { removed.append(addons[index].id) }
         }
         UserDefaults.standard.set(removed, forKey: removedKey)
+        let byHand = (UserDefaults.standard.stringArray(forKey: byHandKey) ?? []).filter { !removed.contains($0) }
+        UserDefaults.standard.set(byHand, forKey: byHandKey)
         addons.remove(atOffsets: offsets)
         save()
     }
@@ -225,7 +244,7 @@ final class AddonStore: ObservableObject {
     private func save() {
         let stored: [Stored] = addons.compactMap { addon in
             guard let json = manifestCache[addon.id] else { return nil }
-            return Stored(url: addon.transportURL, manifest: json)
+            return Stored(url: addon.transportURL, manifest: json, id: addon.id == addon.manifest.id ? nil : addon.id)
         }
         DiskStore.save(stored, key)
         revision += 1
@@ -274,7 +293,11 @@ final class WatchStore: ObservableObject {
         }
         // Progress older than the last "Clear Continue Watching" stays cleared.
         let clearedAt = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: clearedKey))
+        let removedAt = UserDefaults.standard.dictionary(forKey: removedKey) as? [String: Double] ?? [:]
         for snapshot in snapshots {
+            // Taken off (or finished) here after Stremio last saw it played: a copy that was
+            // already on its way doesn't bring it back.
+            if let removed = removedAt[snapshot.ref.metaId], snapshot.updated.timeIntervalSince1970 <= removed { continue }
             let local = byTitle[snapshot.ref.metaId]
             if snapshot.continueWatching {
                 if snapshot.updated > clearedAt, local == nil || snapshot.updated > local!.updated {
@@ -285,7 +308,7 @@ final class WatchStore: ObservableObject {
                     byTitle[snapshot.ref.metaId] = Entry(ref: ref, position: snapshot.position < 1 ? 0 : snapshot.position,
                                                          duration: snapshot.duration, updated: snapshot.updated)
                 }
-            } else if dropsCleared, let local, local.position > 0, snapshot.modified > local.updated + 60,
+            } else if dropsCleared, let local, snapshot.modified > local.updated + 60,
                       // Only when Stremio knew of this session: a later change to the title (a ✓ on an
                       // old episode, say) doesn't clear a resume point that never reached it.
                       let seen = snapshot.lastWatched, seen > local.updated - 120 {
@@ -326,6 +349,8 @@ final class WatchStore: ObservableObject {
             updated.insert(Entry(ref: ref, position: position, duration: duration, updated: Date()), at: 0)
         } else if let next {
             updated.insert(Entry(ref: next, position: 0, duration: 0, updated: Date()), at: 0)
+        } else {
+            noteRemoved(ref.metaId)
         }
         if updated.count > limit { updated = Array(updated.prefix(limit)) }
         entries = updated
@@ -333,6 +358,15 @@ final class WatchStore: ObservableObject {
     }
 
     private let clearedKey = "watch.clearedAt"
+    private let removedKey = "watch.removedAt"
+
+    /// When each title last left the list here (the latest 100).
+    private func noteRemoved(_ metaId: String) {
+        var all = UserDefaults.standard.dictionary(forKey: removedKey) as? [String: Double] ?? [:]
+        all[metaId] = Date().timeIntervalSince1970
+        if all.count > 100, let oldest = all.min(by: { $0.value < $1.value })?.key { all[oldest] = nil }
+        UserDefaults.standard.set(all, forKey: removedKey)
+    }
 
     func clearAll() {
         entries = []
@@ -341,7 +375,10 @@ final class WatchStore: ObservableObject {
     }
 
     func remove(_ videoId: String) {
-        if let entry = entries.first(where: { $0.ref.videoId == videoId }) { onRemove?(entry.ref) }
+        if let entry = entries.first(where: { $0.ref.videoId == videoId }) {
+            noteRemoved(entry.ref.metaId)
+            onRemove?(entry.ref)
+        }
         entries.removeAll { $0.ref.videoId == videoId }
         DiskStore.save(entries, key)
     }

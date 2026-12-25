@@ -15,6 +15,9 @@ struct TrackChoice: Codable, Equatable {
         var codec: String
         var channels: Int
         var isCommentary: Bool
+        /// Only the foreign lines, or with sound descriptions (nil: saved by an older version).
+        var isForced: Bool?
+        var isHearingImpaired: Bool?
     }
 
     enum Subtitle: Codable, Equatable {
@@ -63,6 +66,9 @@ enum TrackMemory {
             if t.codec == wanted.codec { s += 2 }
             if t.channels == wanted.channels { s += 1 }
             if t.id == wanted.index { s += 1 }
+            guard s > 0 else { return 0 }
+            if t.isForced == (wanted.isForced ?? false) { s += 6 }
+            if t.isHearingImpaired == (wanted.isHearingImpaired ?? false) { s += 3 }
             return s
         }
         let best = tracks.map { ($0, score($0)) }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }
@@ -100,6 +106,7 @@ enum TrackMemory {
 extension TrackChoice.Track {
     init(_ track: TrackInfo) {
         self.init(index: track.id, name: track.name, language: track.language, codec: track.codec,
-                  channels: track.channels, isCommentary: track.isCommentary)
+                  channels: track.channels, isCommentary: track.isCommentary,
+                  isForced: track.isForced, isHearingImpaired: track.isHearingImpaired)
     }
 }

@@ -681,7 +681,12 @@ struct SearchScreen: View {
             return
         }
         // Back from a title or another tab: its results are still showing.
-        guard text != completedQuery || shownQuery != text else { return }
+        guard text != completedQuery || shownQuery != text else {
+            // A search cut short in between no longer counts.
+            pending = 0
+            addonsPending = 0
+            return
+        }
         // An empty answer without a connection isn't an answer: it is asked again.
         defer { if !Task.isCancelled, connection.online || !results.isEmpty { completedQuery = text } }
         // Wait until typing pauses; a newer keystroke cancels this task.

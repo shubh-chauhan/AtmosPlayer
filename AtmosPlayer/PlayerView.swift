@@ -68,6 +68,12 @@ struct PlayerView: View {
     /// same release). Back to 0 after a minute of good playback.
     @State private var recoveries = 0
     @State private var recovering = false
+    @State private var recoveryTask: Task<Void, Never>?
+    /// Whether the load in progress was asked to stay paused, for the next try when it fails.
+    @State private var loadPaused = false
+    /// The last place seen in the item playing. The engine's clock goes to 0 while it reopens a
+    /// film, and stays there when that fails.
+    @State private var lastPlace = LastPlace()
     /// Whether it was playing or paused before a failure, to come back the same way.
     @State private var wasPlaying = true
     @State private var startPaused = false
@@ -97,6 +103,9 @@ struct PlayerView: View {
         case countdown(Int)
         case resolving
         case failed
+
+        /// Something is about to play.
+        var busy: Bool { self != .idle && self != .failed }
     }
 
     /// The item this screen was opened with; `coordinator.current` keeps holding it.
@@ -293,6 +302,11 @@ struct PlayerView: View {
         .onChange(of: keepsAwake, initial: true) { _, awake in
             UIApplication.shared.isIdleTimerDisabled = awake
         }
+        .onReceive(engine.clock.$currentTime) { seconds in
+            guard seconds > 0, loadedItemId == item.id else { return }
+            lastPlace.item = item.id
+            lastPlace.seconds = seconds
+        }
         .onChange(of: status.state) { _, state in
             if state == .playing { wasPlaying = true } else if state == .paused { wasPlaying = false }
             if state == .paused, scenePhase != .active, !engine.needsForegroundVideoRestore { playingWhenLeft = false }
@@ -315,8 +329,27 @@ struct PlayerView: View {
         }
     }
 
+    private final class LastPlace {
+        var item: UUID?
+        var seconds: Double = 0
+    }
+
+    /// Sets where the next load starts: where the film is, or was before the engine let go of it.
+    private func keepPlace() {
+        let now = loadedItemId == item.id ? engine.clock.currentTime : 0
+        if now > 0 { startAt = now } else if startAt == nil, lastPlace.item == item.id { startAt = lastPlace.seconds }
+    }
+
+    /// Another episode or stream was chosen: a retry of the old one has nothing left to do.
+    private func cancelRecovery() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        recoveries = 0
+        recovering = false
+    }
+
     private var keepsAwake: Bool {
-        loadError == nil && (status.state == .playing || status.busy || starting || recovering || nextState != .idle)
+        loadError == nil && (status.state == .playing || status.busy || starting || recovering || nextState.busy)
     }
 
     /// Keyboard (iPad): space plays and pauses, the arrows skip, F fills the screen, Esc closes.
@@ -804,7 +837,7 @@ struct PlayerView: View {
             guard !Task.isCancelled else { return }
             engine.pause()
             countdownTask?.cancel()
-            if case .countdown = nextState { nextState = .idle }
+            nextState = .idle
             sleepChoice = nil
             withAnimation(.easeInOut(duration: 0.2)) { showControls = true }
         }
@@ -841,9 +874,13 @@ struct PlayerView: View {
         countdownTask?.cancel()
         let current = item
         nextState = .resolving
-        if let next = await StreamResolver.next(after: current, addons: addons) {
+        let found = await StreamResolver.next(after: current, addons: addons)
+        // Cancelled on the card, by the sleep timer, or by choosing another stream meanwhile.
+        guard nextState == .resolving else { return }
+        if let next = found {
             // Closed or replaced by another title while the stream was looked up: change nothing.
-            guard item.id == current.id, coordinator.current?.id == openedId else { return }
+            // (The same episode under a renewed link is still this one.)
+            guard item.watch?.videoId == current.watch?.videoId, coordinator.current?.id == openedId else { return }
             // This episode counts as watched, if it ever played.
             if let ref = current.watch, hasStarted {
                 let length = max(engine.duration, 1)
@@ -853,7 +890,7 @@ struct PlayerView: View {
             onlineSubtitles = []
             addedSubtitleURLs = [:]
             startAt = nil
-            recoveries = 0
+            cancelRecovery()
             subtitleOffset = 0
             let stills = stills
             Task { await stills.reset() }
@@ -873,7 +910,7 @@ struct PlayerView: View {
         // Keep the place first, in the accounts too, so any retry resumes there.
         recordProgress(push: true)
         let opened = loadedItemId == item.id
-        if opened, engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
+        keepPlace()
         let info = engine.errorInfo
         // The link itself is dead, not the connection.
         let refused = info?.kind == .sourceRefused && [401, 403, 404, 410].contains(info?.underlyingCode ?? 0)
@@ -882,13 +919,14 @@ struct PlayerView: View {
         recoveries += 1
         recovering = true
         let failed = item
-        let paused = opened && !wasPlaying
+        let paused = opened ? !wasPlaying : loadPaused
         // A server that asked to slow down gets a pause before it is asked again.
         let wait: UInt64 = info?.kind == .sourceRateLimited ? 8 : 1
-        Task { @MainActor in
+        recoveryTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
             await Connection.shared.waitUntilOnline(atMost: 120)
             let stillHere = { item.id == failed.id && coordinator.current?.id == openedId && !closing }
+            guard !Task.isCancelled else { return }
             guard stillHere() else { recovering = false; return }
             guard renew else {
                 startPaused = paused
@@ -896,6 +934,7 @@ struct PlayerView: View {
                 return await load()
             }
             let fresh = await QuickPlay.renewed(failed, addons: addons)
+            guard !Task.isCancelled else { return }
             recovering = false
             guard stillHere() else { return }
             if let fresh {
@@ -914,7 +953,8 @@ struct PlayerView: View {
     private func giveUp(_ message: String, refused: Bool) {
         // Only a link the server refused is forgotten, so the next Play offers the stream list.
         // After a bad connection the remembered stream is still the right one.
-        if refused, item.stream != nil, let title = item.watch?.metaId { LastStreamStore.shared.forget(title) }
+        if refused, item.stream != nil, let title = item.watch?.metaId,
+           LastStreamStore.shared.stream(forTitle: title)?.playableURL == item.stream?.playableURL { LastStreamStore.shared.forget(title) }
         loadError = refused ? "This link no longer works." : "This stream stopped.\n\(message)"
     }
 
@@ -922,10 +962,11 @@ struct PlayerView: View {
     private func switchStream(to stream: SavedStream) {
         guard let video = item.watch, var next = QuickPlay.item(video: video, queue: item.queue, stream: stream) else { return }
         recordProgress(push: false)
-        if loadedItemId == item.id, engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
+        keepPlace()
         next.startOver = item.startOver
-        recoveries = 0
-        recovering = false
+        cancelRecovery()
+        countdownTask?.cancel()
+        nextState = .idle
         let stills = stills
         Task { await stills.reset() }
         item = next
@@ -940,13 +981,19 @@ struct PlayerView: View {
         onlineSubtitles = []
         pendingOnlineSubtitle = nil
         torrent.watch(item.stream)
+        // Remembered once it really is the one to play, not while it was only looked up.
+        if let stream = item.stream, let title = item.watch?.metaId { LastStreamStore.shared.remember(stream, forTitle: title) }
         let loadingId = item.id
         // Until it opens, the engine's clock is still the last one's.
         loadedItemId = nil
         var options = LoadOptions()
         options.autoplay = !startPaused
+        loadPaused = startPaused
+        wasPlaying = !startPaused
         startPaused = false
         options.confirmAtmos = true
+        // With the load: set afterwards it reopens the film and drops the audio track picked below.
+        options.audioDelaySeconds = audioDelay
         options.httpHeaders = item.headers
         options.preferredAudioLanguages = AudioPreferences.languages
         options.preferredSubtitleLanguages = SubtitlePreferences.autoLanguages
@@ -977,7 +1024,6 @@ struct PlayerView: View {
             _ = try await engine.load(url: item.url, startPosition: resume, options: options)
             loadedItemId = loadingId
             if speed != 1 { engine.setRate(speed) }
-            if audioDelay != 0 { engine.setAudioDelay(audioDelay) }
             engine.videoGravity = fill ? .resizeAspectFill : .resizeAspect
             applyRememberedTracks()
         } catch is CancellationError {
@@ -995,16 +1041,15 @@ struct PlayerView: View {
     /// before it can play again. Without this, Play after an app switch sat on a spinner.
     private func restoreAfterBackground(play: Bool) async {
         guard engine.needsForegroundVideoRestore, loadError == nil, !recovering else { return }
+        wasPlaying = play
         do {
             try await engine.reloadAtCurrentPosition { $0.autoplay = play }
         } catch is CancellationError {
             // A newer load or a close took over.
         } catch {
             // Can't be rebuilt in place: open it again where it was.
-            recordProgress(push: false)
-            if engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
-            startPaused = !play
-            await load()
+            wasPlaying = play
+            handlePlaybackFailure(error.localizedDescription)
         }
     }
 

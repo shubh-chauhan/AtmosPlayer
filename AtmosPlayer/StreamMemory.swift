@@ -42,7 +42,8 @@ struct SavedStream: Codable, Hashable {
             return same
         }
         if let label, !label.isEmpty, let same = others.first(where: { Self.label(of: $0) == label }) { return same }
-        guard let bingeGroup else { return nil }
+        // Still offered under the same link: that one gets another try, not a stranger of its group.
+        guard let bingeGroup, !streams.contains(where: { $0.playableURL != nil && $0.playableURL == playableURL }) else { return nil }
         return others.first { $0.bingeGroup == bingeGroup }
     }
 
@@ -97,11 +98,10 @@ final class LastStreamStore {
 
 /// Starting playback the way Stremio does when you press Play.
 enum QuickPlay {
-    /// Builds the player item for a video from a stream, and remembers the stream.
+    /// Builds the player item for a video from a stream (the player remembers it when it loads).
     @MainActor
     static func item(video: VideoRef, queue: [VideoRef], stream: SavedStream) -> PlayItem? {
         guard let url = stream.playableURL else { return nil }
-        LastStreamStore.shared.remember(stream, forTitle: video.metaId)
         return PlayItem(url: url, title: video.displayTitle, headers: stream.headers, watch: video,
                         queue: queue, addonId: stream.addonId, bingeGroup: stream.bingeGroup,
                         poster: video.poster, stream: stream)
@@ -210,7 +210,8 @@ enum QuickPlay {
     /// Addons that haven't answered after 10 s are left out.
     @MainActor
     static func ask(_ sources: [InstalledAddon], for video: VideoRef) async -> [Int: [StremioStream]] {
-        await withTaskGroup(of: (Int, [StremioStream]).self) { group in
+        guard !sources.isEmpty else { return [:] }
+        return await withTaskGroup(of: (Int, [StremioStream]).self) { group in
             for (index, addon) in sources.enumerated() {
                 group.addTask { (index, (try? await StremioClient.streams(addon, type: video.type, id: video.videoId)) ?? []) }
             }

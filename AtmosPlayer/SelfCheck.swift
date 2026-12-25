@@ -519,6 +519,43 @@ enum SelfCheck {
             expect(saved.renewed(in: old) == nil, "the dead link itself isn't a new one")
         } else { expect(false, "streams decode") }
 
+        // Still offered under its own link: not swapped for another file of the same group.
+        let grouped = streams(#"[{"title":"Cut A","url":"https://a.example/1","behaviorHints":{"bingeGroup":"g"}},"#
+            + #"{"title":"Cut B","url":"https://a.example/2","behaviorHints":{"bingeGroup":"g"}}]"#)
+        if let first = grouped.first {
+            let saved = SavedStream(first, addonId: "x", videoId: "tt1")
+            expect(saved.renewed(in: grouped) == nil, "another file isn't a renewed link")
+            expect(saved.renewed(in: Array(grouped.dropFirst())) != nil, "the release's group is, once the link is gone")
+        }
+
+        // Camera copies, resolution and channels, as releases really write them.
+        for name in ["Film.2024.HDCAM.1080p", "Film.HQCAM", "Film.CAMRip", "Film.HDTS.1080p.WEB", "Film.HDTC", "Film PreDVDRip",
+                     "Film.2024.TS.1080p", "Film TS"] {
+            expect(StreamTraits(name).source == .cam, "\(name) is a camera copy")
+        }
+        expect(StreamTraits("Show.S01E01.1080p.ts").source != .cam, "a .ts file isn't a camera copy")
+        expect(StreamTraits("Cam.2018.1080p.WEB-DL").source == .web, "the film named Cam isn't one either")
+        for name in ["Dune.2021.1080p.UHD.BluRay", "The.Matrix.4K.Remastered.1080p.BluRay"] {
+            expect(StreamTraits(name).resolution == .r1080, "\(name) is 1080p")
+        }
+        expect(StreamTraits("Film 4K HDR").resolution == .r4K && StreamTraits("Film.UHD.BluRay").resolution == .r4K, "4K without a number")
+        expect(StreamTraits("DDP5.1").audio.contains(.ch51) && StreamTraits("TrueHD7.1").audio.isSuperset(of: [.ch71, .trueHD]), "channels after the codec")
+        expect(StreamTraits("Film 💾 5.1 GB").audio.isEmpty, "a size isn't 5.1 sound")
+
+        // Links with characters a link may not hold keep what is escaped already.
+        expect(WebLink.url("https://h.test/a|b/tt1%3A1%3A2.json")?.absoluteString == "https://h.test/a%7Cb/tt1%3A1%3A2.json", "a raw | in an addon link")
+        expect(WebLink.url("https://h.test/A%20B [x].mkv")?.absoluteString == "https://h.test/A%20B%20%5Bx%5D.mkv", "spaces and brackets in a stream link")
+        expect(WebLink.url("https://h.test/a?b=c%2Fd")?.absoluteString == "https://h.test/a?b=c%2Fd", "a good link is left alone")
+
+        expect(StremioMeta.parseDate("2027-03-03") != nil && StremioMeta.parseDate("2027-03-03T00:00:00.000Z") == StremioMeta.parseDate("2027-03-03"),
+               "a date without a time")
+
+        // What a download really is, whatever the server calls it.
+        func body(_ text: String) -> DownloadStore.Body { DownloadStore.body(Data(text.utf8)) }
+        expect(body("{\"error\":1}") == .message && body("\n <!DOCTYPE html>") == .message && body("") == .message, "an error text isn't a film")
+        expect(body("#EXTM3U\n") == .playlist, "a playlist isn't a file")
+        expect(DownloadStore.body(Data([0x1A, 0x45, 0xDF, 0xA3])) == .video && DownloadStore.body(Data([0, 0, 0, 0x20, 0x66])) == .video, "MKV and MP4 are")
+
         // HDR formats, however the release name joins them.
         func picture(_ text: String) -> Set<StreamFilter> { StreamTraits(text).picture }
         for name in ["2160p DVHDR", "HDR10DV", "HDR10+DV", "DoViP8 HDR", "Dolby.Vision"] {

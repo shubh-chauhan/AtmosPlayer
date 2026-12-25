@@ -288,7 +288,7 @@ struct TMDBProvider: MetadataProvider {
                 seasons = (first.seasons ?? []).compactMap(\.value?.season_number).filter { $0 > 0 }
             }
         }
-        // shortcut: up to 16 seasons per title (one request), enough for nearly every show.
+        // shortcut: up to 15 seasons per title (one request), enough for nearly every show.
         guard let details = await TMDB.details(found, seasons: seasons) else { return nil }
         return details.stremioMeta(imdb: ref.id, type: found.kind == .tv ? "series" : "movie")
     }
@@ -351,7 +351,8 @@ enum MetaResolver {
         let key = key(ref)
         guard meta.isThin else { return nil }
         let saved = await MetaCache.entry(key)
-        if let saved, saved.enriched, saved.isFresh() { return nil }
+        // Done before, perhaps while the page was covered by another one.
+        if let saved, saved.enriched, saved.isFresh() { return saved.meta }
         let task: Task<(StremioMeta, [String: String])?, Never>
         if let running = enriching[key] {
             task = running
@@ -362,7 +363,7 @@ enum MetaResolver {
         let answer = await task.value
         enriching[key] = nil
         // Nil when no source answered (offline, say): not marked done, so the next open tries again.
-        guard let answer, !Task.isCancelled else { return nil }
+        guard let answer else { return nil }
         let (richer, provenance) = answer
         // Read again: the TMDB extras may have been saved while the sources were asked.
         let latest = await MetaCache.entry(key)
@@ -394,8 +395,11 @@ enum MetaResolver {
         let (found, provenance) = answer
         var extras = saved?.extras ?? MetaExtras()
         extras.provenance = provenance
+        let own = ["cinemeta", "addons"].contains(provenance["base"] ?? "") && provenance["episodes"] == nil
         MetaCache.store(key, .init(meta: found, extras: extras, enriched: false, savedAt: Date(),
-                                   addonVideoIds: found.videos.map(\.id)))
+                                   // Stremio counts its ✓ marks along Cinemeta's or the addon's list;
+                                   // a stand-in's list would put them on the wrong episodes.
+                                   addonVideoIds: own ? found.videos.map(\.id) : []))
         loadExtras(ref)
         return found
     }
@@ -500,6 +504,11 @@ enum MetaResolver {
         return ids?.isEmpty == false ? ids : nil
     }
 
+    /// A title's saved details, if it was opened before.
+    static func savedMeta(type: String, id: String) async -> StremioMeta? {
+        await MetaCache.entry(key(MetaRef(id: id, type: type, name: "", poster: nil)))?.meta
+    }
+
     /// A title's details and extras already in memory (opened before, or warmed by its card).
     static func inMemory(_ ref: MetaRef) -> (entry: MetaCache.Entry?, extras: MetaExtras?) {
         MetaCache.peek(key(ref))
@@ -516,7 +525,7 @@ enum MetaResolver {
     static func heroArt(for ref: MetaRef, portrait: Bool, fallbacks: [String], maxPixel: Int,
                         wait: Double = 2.5) async -> String? {
         let memoKey = "\(key(ref))/\(portrait)"
-        if let decided = heroMemo[memoKey] { return decided }
+        if let decided = heroMemo[memoKey], await loads(decided, maxPixel: maxPixel) { return decided }
         var art: String?
         var final = true
         if TMDB.isConfigured, mappable(ref.id) {
@@ -532,7 +541,11 @@ enum MetaResolver {
             } else {
                 // Whichever comes first: TMDB's answer or the wait running out.
                 let first: (fetched: Bool, art: String?) = await withTaskGroup(of: (Bool, String?).self) { group in
-                    group.addTask { @MainActor in (true, await extras(for: ref)?.heroArt(portrait: portrait)) }
+                    group.addTask { @MainActor in
+                        let found = await extras(for: ref)
+                        // No answer without a connection isn't "TMDB has none".
+                        return (found?.tmdbId != nil || Connection.shared.online, found?.heroArt(portrait: portrait))
+                    }
                     group.addTask {
                         try? await Task.sleep(for: .seconds(wait))
                         return (false, nil)
@@ -798,8 +811,14 @@ extension StremioMeta {
                 }
                 // Only add episodes when the ids line up with this title's ("tt…:s:e").
                 if other.id == id {
+                    // A finished season far longer over there is numbered differently (long anime
+                    // as one season, say): its episodes would be made up here.
+                    let mine = Dictionary(grouping: videos, by: { $0.season ?? 0 }).mapValues(\.count)
+                    let theirs = Dictionary(grouping: other.videos, by: { $0.season ?? 0 }).mapValues(\.count)
+                    let latest = mine.keys.max() ?? 0
                     episodes += other.videos.filter { video in
-                        guard let code = video.code, (video.season ?? 0) > 0 else { return false }
+                        guard let code = video.code, let season = video.season, season > 0 else { return false }
+                        if season < latest, let count = mine[season], (theirs[season] ?? 0) * 2 > count * 3 { return false }
                         return !seen.contains(code) && !videos.contains { $0.code == code }
                     }
                 }

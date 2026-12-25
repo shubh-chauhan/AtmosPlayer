@@ -274,7 +274,8 @@ struct RootView: View {
             }
         }
         // Siri, Shortcuts, Spotlight and links: the tab first; Home and Search do the rest.
-        .task(id: router.revision) {
+        // At once, not in a task: Home or Search could take the request before this saw it.
+        .onReceive(router.$revision) { _ in
             switch router.pending {
             case .title?:
                 leavePlayer()

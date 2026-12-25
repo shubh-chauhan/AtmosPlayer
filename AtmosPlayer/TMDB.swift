@@ -97,11 +97,11 @@ enum TMDB {
     // MARK: Details
 
     /// One title's details with credits, ids, artwork and trailers in a single request, and up
-    /// to 16 seasons' episodes when asked. Answers are shared for a few minutes, so the title
+    /// to 15 seasons' (TMDB takes 20 parts a request) episodes when asked. Answers are shared for a few minutes, so the title
     /// page, its enrichment and its extras cost one call.
     @MainActor
     static func details(_ ref: IDMap.TMDBRef, seasons: [Int] = []) async -> Details? {
-        let wanted = Array(Set(seasons).sorted().prefix(16))
+        let wanted = Array(Set(seasons).sorted().prefix(15))
         let key = "\(ref.kind.rawValue)/\(ref.id)/\(wanted.map(String.init).joined(separator: ","))"
         if let hit = recent[key], Date().timeIntervalSince(hit.at) < 600 { return hit.details }
         if let running = inflight[key] { return await running.value }

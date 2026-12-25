@@ -364,6 +364,8 @@ struct PersonScreen: View {
             withAnimation(.easeOut(duration: 0.2)) { info = found }
         }
         .task {
+            // Back from one of the titles: they are still here.
+            guard movies.isEmpty, series.isEmpty else { return }
             if TMDB.isConfigured, let known = await TMDBCatalog.filmography(name: route.name, id: route.tmdbId), !known.isEmpty {
                 withAnimation(.easeOut(duration: 0.2)) {
                     movies = known.filter { $0.type == "movie" }

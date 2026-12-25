@@ -166,6 +166,13 @@ final class WatchedStore: ObservableObject {
         }
     }
 
+    /// Trakt was disconnected: its ✓ marks stay, but no longer hold against Stremio's.
+    func forgetTrakt() {
+        guard records.values.contains(where: { $0.trakt != nil }) else { return }
+        for id in records.keys { records[id]?.trakt = nil }
+        save()
+    }
+
     /// Many changes, one save.
     func batch(_ work: () -> Void) {
         batching = true

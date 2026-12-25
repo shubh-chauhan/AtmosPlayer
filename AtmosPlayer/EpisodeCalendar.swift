@@ -30,13 +30,17 @@ final class EpisodeCalendar: ObservableObject {
 
         let byId = Dictionary(follow.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var metas: [StremioMeta] = []
+        var complete = true
         for chunk in stride(from: 0, to: min(follow.count, 60), by: 20).map({ Array(follow[$0..<min($0 + 20, follow.count)]) }) {
-            metas += await Cinemeta.calendar(ids: chunk.map(\.id))
+            let answer = await Cinemeta.calendar(ids: chunk.map(\.id))
+            if answer.isEmpty { complete = false }
+            metas += answer
         }
         // Nothing came back (offline, Cinemeta down): the rows stay, and the next visit asks again.
         guard !metas.isEmpty else { return }
         lastKey = key
-        lastLoad = Date()
+        // Part of the shows unanswered: asked again in five minutes, not in an hour.
+        lastLoad = complete ? Date() : Date().addingTimeInterval(-3300)
 
         let now = Date()
         let recent = now.addingTimeInterval(-21 * 86_400)

@@ -120,6 +120,8 @@ enum WidgetBridge {
             items.append(WidgetWatchItem(id: entry.ref.videoId, name: entry.ref.name,
                                          subtitle: subtitle(entry), progress: entry.progress, artFile: art))
         }
+        // A newer list is being written.
+        if Task.isCancelled { return }
         // Drop artwork of items no longer listed.
         if let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
             for name in files where !keep.contains(name) {

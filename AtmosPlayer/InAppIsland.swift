@@ -29,7 +29,8 @@ struct InAppIsland: View {
             HStack {
                 DownloadIslandLogo(size: 21)
                 Spacer()
-                DownloadRing(state: state, size: 22)
+                // The app gets every update, so the ring shows what has arrived, not the estimate.
+                DownloadRing(state: state, size: 22, isStale: true)
             }
             .padding(.horizontal, 9)
             // The cutout is 126 pt wide; the rest is room for the logo and the ring.

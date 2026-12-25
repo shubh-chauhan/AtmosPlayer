@@ -76,7 +76,7 @@ final class DownloadStore: NSObject, ObservableObject {
         // Downloads that were running when the app was closed: still running in the session,
         // or lost (the app was force-quit), in which case they are offered for retry.
         session.getAllTasks { tasks in
-            let alive = Set(tasks.compactMap(\.taskDescription))
+            let alive = Set(tasks.filter { $0.state != .canceling }.compactMap(\.taskDescription))
             var found: [String: Bool] = [:]
             for task in tasks {
                 if let id = task.taskDescription { found[id] = task.state == .suspended }
@@ -238,7 +238,8 @@ final class DownloadStore: NSObject, ObservableObject {
             task = session.downloadTask(with: request)
         }
         task.taskDescription = entry.id
-        task.resume()
+        // Paused while its new link was looked up: starts when it is resumed.
+        if entry.paused != true { task.resume() }
     }
 
     private func save() {
@@ -285,6 +286,25 @@ final class DownloadStore: NSObject, ObservableObject {
     }
 }
 
+extension DownloadStore {
+    enum Body { case video, playlist, message }
+
+    /// What really arrived, whatever the server calls it: an error text or a playlist saved as
+    /// the film would replace a good copy and never play.
+    nonisolated static func body(at url: URL) -> Body {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return .video }
+        defer { try? file.close() }
+        return body((try? file.read(upToCount: 64)) ?? Data())
+    }
+
+    nonisolated static func body(_ start: Data) -> Body {
+        let bytes = start.drop { [0xEF, 0xBB, 0xBF, 0x20, 0x09, 0x0A, 0x0D].contains($0) }
+        guard let first = bytes.first else { return .message }
+        if bytes.starts(with: Data("#EXTM3U".utf8)) { return .playlist }
+        return Data("{[<".utf8).contains(first) ? .message : .video
+    }
+}
+
 extension DownloadStore: URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
@@ -308,9 +328,15 @@ extension DownloadStore: URLSessionDownloadDelegate {
             return
         }
         let mime = (response?.mimeType ?? "").lowercased()
-        if mime.contains("mpegurl") || mime.contains("dash+xml") || mime.contains("text/html") {
+        if mime.contains("mpegurl") || mime.contains("dash+xml") || Self.body(at: location) == .playlist {
             Task { @MainActor in
                 self.failed(id: id, message: "This stream is a playlist, not a single file, and can't be saved")
+            }
+            return
+        }
+        if mime.contains("text/html") || Self.body(at: location) == .message {
+            Task { @MainActor in
+                self.failed(id: id, message: "The server sent a message instead of the video. Tap to get a new link", linkExpired: true)
             }
             return
         }
@@ -337,9 +363,14 @@ extension DownloadStore: URLSessionDownloadDelegate {
         if let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
             try? data.write(to: Self.resumeFile(id), options: .atomic)
         }
-        if (error as NSError).code == NSURLErrorCancelled { return }
-        let message = error.localizedDescription
-        Task { @MainActor in self.failed(id: id, message: message) }
+        var message = error.localizedDescription
+        if (error as NSError).code == NSURLErrorCancelled {
+            // Deleted by you: its row is gone already, so nothing shows. Else iOS stopped it.
+            let reason = (error as NSError).userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int
+            message = reason == NSURLErrorCancelledReasonInsufficientDiskSpace ? "Not enough space" : "Interrupted"
+        }
+        let shown = message
+        Task { @MainActor in self.failed(id: id, message: shown) }
     }
 
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
@@ -388,8 +419,9 @@ struct DownloadsSection: View {
                 opening = true
                 Task {
                     let queue = await QuickPlay.queue(after: entry.video, addons: addons)
-                    coordinator.play(DownloadPlayback.item(entry, url: url, queue: queue))
                     opening = false
+                    guard coordinator.current == nil else { return }
+                    coordinator.play(DownloadPlayback.item(entry, url: url, queue: queue))
                 }
             } else {
                 store.retry(entry)

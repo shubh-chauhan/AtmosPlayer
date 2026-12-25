@@ -24,6 +24,8 @@ final class StremioAccount: ObservableObject {
     var signedIn: Bool { authKey != nil }
 
     private var authKey: String?
+    /// The session a sync is running for.
+    private var syncingKey: String?
     private let emailKey = "stremio.email"
     private let libraryKey = "stremio.library.v1"
 
@@ -54,6 +56,7 @@ final class StremioAccount: ObservableObject {
         UserDefaults.standard.set(shown, forKey: emailKey)
         // A new sign-in brings the account's Continue Watching, whatever was cleared here before.
         UserDefaults.standard.removeObject(forKey: "watch.clearedAt")
+        UserDefaults.standard.removeObject(forKey: "watch.removedAt")
     }
 
     private let pendingOwnerKey = "stremio.pendingOwner"
@@ -89,12 +92,20 @@ final class StremioAccount: ObservableObject {
     /// Brings in the account's addons, library and Continue Watching.
     /// `ifOlderThan` skips the sync when one ran recently (used when the app comes to the front).
     func sync(addons: AddonStore, watch: WatchStore, ifOlderThan age: TimeInterval = 0) async {
-        guard let key = authKey, !syncing else { return }
+        guard let key = authKey, syncingKey != key else { return }
         if age > 0, let lastSync, Date().timeIntervalSince(lastSync) < age { return }
         syncing = true
-        defer { syncing = false }
+        syncingKey = key
+        // A sync for an account signed out meanwhile neither blocks the next one's nor ends it.
+        defer {
+            if syncingKey == key {
+                syncingKey = nil
+                syncing = false
+            }
+        }
         // Writes that failed earlier go first, so what's read back includes them.
         await sendPending()
+        guard authKey == key else { return }
         do {
             async let addonResult = StremioAPI.call("addonCollectionGet",
                                                     ["type": "AddonCollectionGet", "authKey": key, "update": true])
@@ -108,7 +119,7 @@ final class StremioAccount: ObservableObject {
             for entry in ((addonJSON as? [String: Any])?["addons"] as? [Any]) ?? [] {
                 guard let entry = entry as? [String: Any],
                       let url = entry["transportUrl"] as? String,
-                      let manifest = entry["manifest"],
+                      let manifest = entry["manifest"] as? [String: Any],
                       let data = try? JSONSerialization.data(withJSONObject: manifest) else { continue }
                 collection.append((url, data))
             }
@@ -133,9 +144,11 @@ final class StremioAccount: ObservableObject {
             lastSync = Date()
             lastError = nil
         } catch StremioAPI.Failure.sessionExpired {
+            guard authKey == key else { return }
             signOut(expired: true)
             lastError = "Your Stremio session expired. Sign in again."
         } catch {
+            guard authKey == key else { return }
             lastError = error.localizedDescription
         }
     }
@@ -154,7 +167,7 @@ final class StremioAccount: ObservableObject {
 
     /// Each gets background time: the last one is usually made as you leave the app.
     private func serialized(_ work: @escaping @MainActor () async -> Void) async {
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Stremio sync")
+        let background = BackgroundTime("Stremio sync")
         let previous = writeChain
         let task = Task { @MainActor in
             await previous?.value
@@ -162,7 +175,7 @@ final class StremioAccount: ObservableObject {
         }
         writeChain = task
         await task.value
-        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        background.end()
     }
 
     /// Sends one saved write. It leaves the waiting list only when Stremio has it, or when
@@ -241,8 +254,11 @@ final class StremioAccount: ObservableObject {
             }
             if item == nil {
                 let now = StremioAPI.timestamp(Date())
+                // Titles Cinemeta doesn't know (anime ids): the name from their own page.
+                let page = await MetaResolver.savedMeta(type: type, id: metaId)
                 item = [
-                    "_id": metaId, "name": meta?.name ?? "", "type": type, "poster": meta?.poster ?? "",
+                    "_id": metaId, "name": meta?.name ?? page?.name ?? "", "type": type,
+                    "poster": meta?.poster ?? page?.poster ?? "",
                     "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
                     "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
                 ]
@@ -266,7 +282,8 @@ final class StremioAccount: ObservableObject {
             guard let field = WatchedBitfield.encode(marks, videoIds: read.ids) else { return }
             state["watched"] = field
         } else {
-            let seen = watched.contains(metaId)
+            // Any mark: an addon's own details can carry another id than the list did.
+            let seen = !watched.isEmpty
             state["flaggedWatched"] = seen ? 1 : 0
             let times = (state["timesWatched"] as? NSNumber)?.intValue ?? 0
             state["timesWatched"] = seen ? max(times, 1) : 0
@@ -312,6 +329,8 @@ final class StremioAccount: ObservableObject {
         ]
         // Stremio's player does the same: a title taken off the library still shows in Continue Watching.
         if (item["removed"] as? Bool) == true { item["temp"] = true }
+        if (item["name"] as? String ?? "").isEmpty { item["name"] = ref.name }
+        if (item["poster"] as? String ?? "").isEmpty { item["poster"] = ref.poster ?? "" }
         var state = (item["state"] as? [String: Any]) ?? [
             "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
             "watched": "", "noNotif": false,
@@ -342,6 +361,23 @@ final class StremioAccount: ObservableObject {
         item["state"] = state
         item["_mtime"] = now
         try await put(item, key: key)
+    }
+}
+
+/// Time to finish a write after you leave the app, given back when iOS says it is up (an app
+/// that keeps it is closed).
+@MainActor
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
@@ -435,7 +471,7 @@ enum StremioAPI {
             throw Failure.unavailable("Stremio is busy (HTTP \(code)).")
         }
         let json = try? JSONSerialization.jsonObject(with: data)
-        if let error = (json as? [String: Any])?["error"] {
+        if let error = (json as? [String: Any])?["error"], !(error is NSNull) {
             let info = error as? [String: Any]
             let message = (info?["message"] as? String) ?? (error as? String) ?? "Stremio returned an error."
             let code = (info?["code"] as? NSNumber)?.intValue

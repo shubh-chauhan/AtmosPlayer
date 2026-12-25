@@ -344,7 +344,8 @@ struct StremioMeta: Decodable {
         imdbRating = c.lossyString(AnyKey("imdbRating"))
         runtime = c.lossyString(AnyKey("runtime"))
         genres = c.stringArray(AnyKey("genres")) ?? c.stringArray(AnyKey("genre")) ?? []
-        videos = c.lossyArray(Video.self, AnyKey("videos"))
+        var seenVideos = Set<String>()
+        videos = c.lossyArray(Video.self, AnyKey("videos")).filter { seenVideos.insert($0.id).inserted }
         cast = c.stringArray(AnyKey("cast")) ?? []
         directors = c.stringArray(AnyKey("director")) ?? []
         writers = c.stringArray(AnyKey("writer")) ?? []
@@ -367,6 +368,8 @@ struct StremioMeta: Decodable {
 
     static func parseDate(_ text: String?) -> Date? {
         guard let text, !text.isEmpty else { return nil }
+        // TMDB and TVmaze give the day alone.
+        if text.count == 10 { return isoPlain.date(from: text + "T00:00:00Z") }
         return isoFull.date(from: text) ?? isoPlain.date(from: text)
     }
 
@@ -433,7 +436,7 @@ struct StremioStream: Decodable, Identifiable {
 
     static func makeURL(url: String?, infoHash: String?, fileIdx: Int?, sources: [String],
                         fileMustInclude: [String]) -> URL? {
-        if let url, let parsed = URL(string: url),
+        if let url, let parsed = WebLink.url(url),
            let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             return parsed
         }
@@ -488,10 +491,20 @@ private struct StreamResponse: Decodable {
 // MARK: Installed addon + client
 
 struct InstalledAddon: Identifiable {
-    var id: String { manifest.id }
+    /// The addon's own id; a second copy with other settings has "#2" after it.
+    let id: String
     /// The manifest URL the user installed (https, ends in /manifest.json).
     let transportURL: String
     let manifest: StremioManifest
+
+    init(transportURL: String, manifest: StremioManifest, id: String? = nil) {
+        self.transportURL = transportURL
+        self.manifest = manifest
+        self.id = id ?? manifest.id
+    }
+
+    /// "?token=…" of the installed link, sent with every request as Stremio does.
+    var query: String { transportURL.firstIndex(of: "?").map { String(transportURL[$0...]) } ?? "" }
 
     /// Everything before "/manifest.json".
     var base: String {
@@ -513,6 +526,23 @@ enum StremioError: LocalizedError {
         case .badURL: return "That isn't a valid addon link."
         case .http(let code): return "The addon answered with HTTP \(code)."
         }
+    }
+}
+
+enum WebLink {
+    /// A link as written, with only the characters no link may hold escaped. `URL(string:)` alone
+    /// may escape the whole path again when it finds one, so "%3A" would arrive as "%253A".
+    static func url(_ text: String) -> URL? {
+        if let url = URL(string: text, encodingInvalidCharacters: false) { return url }
+        let legal = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=".utf8)
+        let hex = Set("0123456789ABCDEFabcdef".utf8)
+        let bytes = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        var out = ""
+        for (index, byte) in bytes.enumerated() {
+            let escape = byte == UInt8(ascii: "%") && index + 2 < bytes.count && hex.contains(bytes[index + 1]) && hex.contains(bytes[index + 2])
+            out += legal.contains(byte) || escape ? String(UnicodeScalar(byte)) : String(format: "%%%02X", Int(byte))
+        }
+        return URL(string: out, encodingInvalidCharacters: false) ?? URL(string: text)
     }
 }
 
@@ -551,7 +581,10 @@ enum StremioClient {
         if skip > 0, catalog.supportsSkip { parts.append("skip=\(skip)") }
         let extra = parts.isEmpty ? "" : "/" + parts.joined(separator: "&")
         let url = try resourceURL(addon, "catalog", catalog.type, catalog.id, extra: extra)
+        // Some addons list a title twice, which a grid can't show.
+        var seen = Set<String>()
         return try JSONDecoder().decode(CatalogResponse.self, from: try await get(url, timeout: timeout)).metas
+            .filter { seen.insert($0.id).inserted }
     }
 
     static func meta(_ addon: InstalledAddon, type: String, id: String,
@@ -571,7 +604,7 @@ enum StremioClient {
     }
 
     private static func resourceURL(_ addon: InstalledAddon, _ resource: String, _ type: String, _ id: String, extra: String = "") throws -> URL {
-        guard let url = URL(string: "\(addon.base)/\(resource)/\(encode(type))/\(encode(id))\(extra).json") else {
+        guard let url = WebLink.url("\(addon.base)/\(resource)/\(encode(type))/\(encode(id))\(extra).json\(addon.query)") else {
             throw StremioError.badURL
         }
         return url
@@ -591,7 +624,7 @@ enum StremioClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse {
                 if http.statusCode == 429, attempt == 0 {
-                    let after = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 1
+                    let after = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 1
                     try await Task.sleep(nanoseconds: UInt64(min(max(after, 0.5), 5) * 1_000_000_000))
                     continue
                 }

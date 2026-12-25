@@ -239,6 +239,7 @@ final class TraktAccount: ObservableObject {
         recommended = []
         lastSync = nil
         PendingWrites.shared.drop(stremio: false)
+        WatchedStore.shared.forgetTrakt()
     }
 
     private func loadUsername() async {
@@ -303,9 +304,11 @@ final class TraktAccount: ObservableObject {
             body["redirect_uri"] = TraktConfig.redirectURI
         }
         guard let reply = try? await send("POST", "/oauth/token", body: body, auth: false) else { return }
+        // Disconnected while asking: stay that way.
+        guard tokens?.refresh == refresh else { return }
         if reply.1 == 200 {
             store(tokensFrom: reply.0)
-        } else if reply.1 == 400 || reply.1 == 401, tokens?.refresh == refresh {
+        } else if reply.1 == 400 || reply.1 == 401 {
             // The refresh token was revoked: sign in again.
             lastError = "Your Trakt sign-in expired. Connect again."
             tokens = nil
@@ -391,11 +394,15 @@ final class TraktAccount: ObservableObject {
     /// Sends one saved write; it is forgotten once Trakt has it, or refuses it for good.
     private func send(_ op: PendingWrites.Op) async {
         guard PendingWrites.shared.ops.contains(op), PendingWrites.shared.claim(op) else { return }
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Trakt sync")
-        defer {
-            PendingWrites.shared.release(op)
-            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
-        }
+        let background = BackgroundTime("Trakt sync")
+        await deliver(op)
+        PendingWrites.shared.release(op)
+        // Changed again meanwhile (✓ on, then off): the newer one goes out now too.
+        if let newer = PendingWrites.shared.ops.first(where: { $0.key == op.key && $0 != op }) { await send(newer) }
+        background.end()
+    }
+
+    private func deliver(_ op: PendingWrites.Op) async {
         guard let request = Self.request(for: op) else { return PendingWrites.shared.resolve(op) }
         // No answer: it stays and goes out with the next sync.
         guard let (_, code) = try? await send("POST", request.path, body: request.body) else { return }

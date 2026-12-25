@@ -451,6 +451,8 @@ final class Recommender: ObservableObject {
         }
         add("discover-new", "Discover Something New", .poster, newToYou)
 
+        // Nothing came back at all (offline): the rows stay, and the next visit asks again.
+        guard !built.isEmpty || ![allSeeded, traktPicks, fromFavorites, popular, gems, newToYou].allSatisfy(\.isEmpty) else { return }
         lastKey = key
         lastBuild = Date()
         withAnimation(.easeOut(duration: 0.25)) { rows = built }

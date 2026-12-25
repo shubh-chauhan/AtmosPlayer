@@ -25,10 +25,14 @@ struct StreamTraits: Hashable {
         // Word edges that also treat ".", "_", "-", "[", "(" as separators.
         let l = "(?<![a-z0-9])", r = "(?![a-z0-9])"
 
-        if has("\(l)(2160p|4k|uhd)\(r)") { resolution = .r4K }
-        else if has("\(l)(1440p|2k)\(r)") { resolution = .r1440 }
-        else if has("\(l)(1080p|1080i|fhd)\(r)") { resolution = .r1080 }
+        // The number of lines first: "1080p.UHD.BluRay" and "4K.Remastered.1080p" are 1080p.
+        if has("\(l)2160p\(r)") { resolution = .r4K }
+        else if has("\(l)1440p\(r)") { resolution = .r1440 }
+        else if has("\(l)(1080p|1080i)\(r)") { resolution = .r1080 }
         else if has("\(l)720p\(r)") { resolution = .r720 }
+        else if has("\(l)(4k|uhd)\(r)") { resolution = .r4K }
+        else if has("\(l)2k\(r)") { resolution = .r1440 }
+        else if has("\(l)fhd\(r)") { resolution = .r1080 }
         else if has("\(l)(576p|480p|360p|sd|dvdrip|dvd)\(r)") { resolution = .rSD }
 
         // Written together too: "DVHDR", "HDR10DV", "DoViP8", "10bitHDR", "HDR10bit". In
@@ -41,22 +45,27 @@ struct StreamTraits: Hashable {
         if picture.isEmpty { picture.insert(.sdr) }
 
         if has("atmos") { audio.insert(.atmos) }
-        if has("\(l)true[ ._-]?hd\(r)") { audio.insert(.trueHD) }
+        if has("\(l)true[ ._-]?hd(?![a-z])") { audio.insert(.trueHD) }
         if has("\(l)dts[ ._:-]?x\(r)") { audio.insert(.dtsX) }
         else if has("\(l)dts") { audio.insert(.dts) }
         if has("\(l)(ddp|dd\\+|eac3|e-ac-3|dolby digital plus)") { audio.insert(.ddPlus) }
-        if has("\(l)(7[ ._]1)\(r)") { audio.insert(.ch71) }
-        else if has("\(l)(5[ ._]1)\(r)") { audio.insert(.ch51) }
+        // Also right after the codec ("DDP5.1"), but not a size ("5.1 GB").
+        let ch = "(\(l)|(?<=ddp|dd|hd|ma|ac3|aac|dts|flac|opus))", noSize = "\(r)(?![ ._]*[gm]i?b\(r))"
+        if has("\(ch)7[ ._]1\(noSize)") { audio.insert(.ch71) }
+        else if has("\(ch)5[ ._]1\(noSize)") { audio.insert(.ch51) }
 
         if has("\(l)(hevc|x265|h[ .]?265)\(r)") { codec = .hevc }
         else if has("\(l)av1\(r)") { codec = .av1 }
         else if has("\(l)(x264|h[ .]?264|avc)\(r)") { codec = .h264 }
 
-        if has("remux") { source = .remux }
+        // Camera copies first: "HDTS.1080p.WEB" is one. Bare "cam" and "ts" come last, as they are
+        // also a film's name and a file's ending.
+        if has("\(l)((hq|hd)[ ._-]?cam(rip)?|cam[ ._-]?rip|hd-?t[sc]|telesync|telecine|pre-?dvd(rip)?|pdvd(rip)?|dvdscr)\(r)") { source = .cam }
+        else if has("remux") { source = .remux }
         else if has("\(l)(blu[ ._-]?ray|bdrip|brrip|bd)\(r)") { source = .bluray }
         else if has("\(l)(web[ ._-]?dl|webrip|web)\(r)") { source = .web }
         else if has("\(l)(hdtv|tvrip)\(r)") { source = .tv }
-        else if has("\(l)(cam|hdcam|ts|telesync|hdts)\(r)") { source = .cam }
+        else if has("\(l)cam\(r)|(?<![a-z0-9.])ts\(r)|(?<=\\.)ts(?=[._-])") { source = .cam }
 
         // Spoken languages. "Eng Subs" is not English sound.
         let notSubs = "(?![ ._-]*(e?subs?|subtitles?)\(r))"
