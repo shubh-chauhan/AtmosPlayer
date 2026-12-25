@@ -25,8 +25,25 @@ struct SavedStream: Codable, Hashable {
         fileMustInclude = stream.fileMustInclude
         headers = stream.requestHeaders
         bingeGroup = stream.bingeGroup
-        label = [stream.name, stream.title ?? stream.description].compactMap { $0 }.joined(separator: " · ")
+        label = Self.label(of: stream)
         saved = Date()
+    }
+
+    static func label(of stream: StremioStream) -> String {
+        [stream.name, stream.title ?? stream.description].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// This same release in a fresh answer from its addon, under a link other than the one that
+    /// stopped working: the same torrent file, else the same description, else the same release group.
+    func renewed(in streams: [StremioStream]) -> StremioStream? {
+        let others = streams.filter { $0.playableURL != nil && $0.playableURL != playableURL }
+        if let infoHash,
+           let same = others.first(where: { $0.infoHash?.lowercased() == infoHash.lowercased() && $0.fileIdx == fileIdx }) {
+            return same
+        }
+        if let label, !label.isEmpty, let same = others.first(where: { Self.label(of: $0) == label }) { return same }
+        guard let bingeGroup else { return nil }
+        return others.first { $0.bingeGroup == bingeGroup }
     }
 
     var isTorrent: Bool { url == nil && infoHash != nil }
@@ -118,8 +135,56 @@ enum QuickPlay {
     @MainActor
     static func downloaded(_ video: VideoRef, queue: [VideoRef]) -> PlayItem? {
         let downloads = DownloadStore.shared
-        guard let saved = downloads.entry(forVideo: video.videoId), let url = downloads.fileURL(saved) else { return nil }
+        guard let saved = downloads.finished(video.videoId), let url = downloads.fileURL(saved) else { return nil }
         return DownloadPlayback.item(saved, url: url, queue: queue)
+    }
+
+    /// The episodes after `video`. A downloaded one doesn't wait for the network: after 2 s (or
+    /// with no answer) the episodes on this device follow.
+    @MainActor
+    static func queue(after video: VideoRef, addons: AddonStore) async -> [VideoRef] {
+        guard video.type == "series", DownloadStore.shared.finished(video.videoId) != nil else {
+            return await EpisodeQueue.queue(after: video, addons: addons)
+        }
+        let lookup = Task { @MainActor in await EpisodeQueue.queue(after: video, addons: addons) }
+        let found: [VideoRef] = await withCheckedContinuation { continuation in
+            var answered = false
+            func answer(_ list: [VideoRef]) {
+                guard !answered else { return }
+                answered = true
+                continuation.resume(returning: list)
+            }
+            Task { @MainActor in answer(await lookup.value) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                answer([])
+            }
+        }
+        return found.isEmpty ? following(video, in: DownloadStore.shared.entries.filter { $0.phase == .done }.map(\.video)) : found
+    }
+
+    /// The videos of the same show that come after `video`, by season and episode.
+    static func following(_ video: VideoRef, in saved: [VideoRef]) -> [VideoRef] {
+        guard let current = TraktAccount.episodeNumbers(video.videoId) else { return [] }
+        return saved.compactMap { ref -> (ref: VideoRef, code: (Int, Int))? in
+            guard ref.metaId == video.metaId, let code = TraktAccount.episodeNumbers(ref.videoId), code > current else { return nil }
+            return (ref, code)
+        }
+        .sorted { $0.code < $1.code }.map(\.ref)
+    }
+
+    /// The same release under a new link, for when the one playing stopped working (debrid links
+    /// expire). Nil when its addon has none; another release is yours to choose.
+    @MainActor
+    static func renewed(_ item: PlayItem, addons: AddonStore) async -> PlayItem? {
+        guard let old = item.stream, let video = item.watch,
+              let addon = addons.addons.first(where: { $0.id == old.addonId }),
+              let streams = try? await StremioClient.streams(addon, type: video.type, id: video.videoId),
+              let match = old.renewed(in: streams) else { return nil }
+        var fresh = Self.item(video: video, queue: item.queue,
+                              stream: SavedStream(match, addonId: addon.id, videoId: video.videoId))
+        fresh?.startOver = item.startOver
+        return fresh
     }
 
     static let autoPickKey = "streams.autoPickBest"

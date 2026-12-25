@@ -20,6 +20,8 @@ final class PlayerStatus: ObservableObject {
     /// What the screen shows, and what the file is.
     @Published private(set) var videoFormat: VideoFormat = .sdr
     @Published private(set) var sourceFormat: VideoFormat = .sdr
+    /// The file has sound, but in a format that can't be played here.
+    @Published private(set) var soundMissing = false
 
     private var cancellables: Set<AnyCancellable> = []
     private weak var engine: AetherEngine?
@@ -50,6 +52,8 @@ final class PlayerStatus: ObservableObject {
             .sink { [weak self] in self?.hasChapters = $0 }.store(in: &cancellables)
         engine.$duration.map { $0 > 0 }.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] in self?.hasDuration = $0 }.store(in: &cancellables)
+        engine.$audioDelivery.map { $0 == .droppedNoPipeline }.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] in self?.soundMissing = $0 }.store(in: &cancellables)
         engine.$videoFormat.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] in self?.videoFormat = $0 }.store(in: &cancellables)
         engine.$sourceVideoFormat.removeDuplicates().receive(on: RunLoop.main)
@@ -103,7 +107,7 @@ enum DisplayCapabilities {
 // MARK: - Side panels
 
 enum PlayerSidePanel: String, Identifiable {
-    case tracks, details, settings, chapters
+    case tracks, details, settings, chapters, streams
     var id: String { rawValue }
 
     var title: String {
@@ -112,6 +116,7 @@ enum PlayerSidePanel: String, Identifiable {
         case .details: return "Stream Details"
         case .settings: return "Playback Settings"
         case .chapters: return "Chapters"
+        case .streams: return "Choose Another Stream"
         }
     }
 }

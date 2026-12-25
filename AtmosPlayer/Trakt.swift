@@ -238,7 +238,7 @@ final class TraktAccount: ObservableObject {
         DiskStore.remove(ratingsKey)
         recommended = []
         lastSync = nil
-        _ = PendingWrites.shared.take(stremio: false)
+        PendingWrites.shared.drop(stremio: false)
     }
 
     private func loadUsername() async {
@@ -358,37 +358,49 @@ final class TraktAccount: ObservableObject {
 
     /// When the player closes: Trakt saves the position, or marks it watched past 80 %.
     func scrobble(_ ref: VideoRef, position: Double, duration: Double, at: Date = Date()) async {
-        guard connected, duration > 0, position.isFinite, var body = Self.item(ref) else { return }
+        guard connected, duration > 0, position.isFinite, Self.item(ref) != nil else { return }
         let progress = min(max(position / duration * 100, 0), 100)
-        body["progress"] = progress
-        let op = PendingWrites.Op.traktScrobble(ref: ref, progress: progress, at: at)
-        do {
-            let (_, code) = try await send("POST", "/scrobble/stop", body: body)
-            // 409: Trakt already has this scrobble.
-            if (200..<300).contains(code) || code == 409 {
-                PendingWrites.shared.resolve(op.key)
-            } else if code >= 500 || code == 429 {
-                PendingWrites.shared.add(op)
-            }
-        } catch {
-            PendingWrites.shared.add(op)
-        }
+        await send(PendingWrites.shared.add(.traktScrobble(ref: ref, progress: progress, at: at)))
     }
 
     /// ✓ marks set or cleared by hand go to Trakt's history.
     func pushHistory(metaId: String, type: String, videoIds: [String], add: Bool, at: Date = Date()) async {
-        guard connected, let body = Self.historyBody(metaId: metaId, type: type, videoIds: videoIds, at: add ? at : nil) else { return }
-        let op = PendingWrites.Op.traktHistory(metaId: metaId, type: type, videoIds: videoIds, add: add, at: at)
-        do {
-            let (_, code) = try await send("POST", add ? "/sync/history" : "/sync/history/remove", body: body)
-            if (200..<300).contains(code) {
-                PendingWrites.shared.resolve(op.key)
-            } else if code >= 500 || code == 429 {
-                PendingWrites.shared.add(op)
+        guard connected, Self.historyBody(metaId: metaId, type: type, videoIds: videoIds, at: nil) != nil else { return }
+        await send(PendingWrites.shared.add(.traktHistory(metaId: metaId, type: type, videoIds: videoIds, add: add, at: at)))
+    }
+
+    /// The call for a waiting write. A finished title sent late goes to the history with the
+    /// time it was watched: a scrobble has no time of its own and would count as watched now.
+    static func request(for op: PendingWrites.Op, now: Date = Date()) -> (path: String, body: [String: Any])? {
+        switch op {
+        case let .traktScrobble(ref, progress, at):
+            if progress >= 80, now.timeIntervalSince(at) > 600 {
+                return historyBody(metaId: ref.metaId, type: ref.type, videoIds: [ref.videoId], at: at).map { ("/sync/history", $0) }
             }
-        } catch {
-            PendingWrites.shared.add(op)
+            guard var body = item(ref) else { return nil }
+            body["progress"] = progress
+            return ("/scrobble/stop", body)
+        case let .traktHistory(metaId, type, videoIds, add, at):
+            return historyBody(metaId: metaId, type: type, videoIds: videoIds, at: add ? at : nil)
+                .map { (add ? "/sync/history" : "/sync/history/remove", $0) }
+        default:
+            return nil
         }
+    }
+
+    /// Sends one saved write; it is forgotten once Trakt has it, or refuses it for good.
+    private func send(_ op: PendingWrites.Op) async {
+        guard PendingWrites.shared.ops.contains(op), PendingWrites.shared.claim(op) else { return }
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Trakt sync")
+        defer {
+            PendingWrites.shared.release(op)
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+        guard let request = Self.request(for: op) else { return PendingWrites.shared.resolve(op) }
+        // No answer: it stays and goes out with the next sync.
+        guard let (_, code) = try? await send("POST", request.path, body: request.body) else { return }
+        // 401: signed out by Trakt; kept for when you connect again. 409: it has this one already.
+        if code < 500, code != 429, code != 401, code != 0 { PendingWrites.shared.resolve(op) }
     }
 
     /// Rates a title 1…10 on Trakt, or clears the rating (nil).
@@ -410,16 +422,7 @@ final class TraktAccount: ObservableObject {
     }
 
     private func sendPending() async {
-        for op in PendingWrites.shared.take(stremio: false) {
-            switch op {
-            case let .traktScrobble(ref, progress, at):
-                await scrobble(ref, position: progress, duration: 100, at: at)
-            case let .traktHistory(metaId, type, videoIds, add, at):
-                await pushHistory(metaId: metaId, type: type, videoIds: videoIds, add: add, at: at)
-            default:
-                break
-            }
-        }
+        for op in PendingWrites.shared.ops where !op.isStremio { await send(op) }
     }
 
     // MARK: Sync
@@ -450,12 +453,16 @@ final class TraktAccount: ObservableObject {
             return
         }
 
+        WatchedStore.shared.batch {
+        var listedMovies = Set<String>(), listedShows = Set<String>()
         for entry in watchedMovies ?? [] {
             guard let imdb = Self.imdb(entry["movie"]) else { continue }
+            listedMovies.insert(imdb)
             WatchedStore.shared.adoptTrakt(metaId: imdb, ids: [imdb])
         }
         for entry in watchedShows ?? [] {
             guard let imdb = Self.imdb(entry["show"]) else { continue }
+            listedShows.insert(imdb)
             var ids = Set<String>()
             for season in (entry["seasons"] as? [[String: Any]]) ?? [] {
                 guard let number = (season["number"] as? NSNumber)?.intValue else { continue }
@@ -465,9 +472,14 @@ final class TraktAccount: ObservableObject {
             }
             if !ids.isEmpty { WatchedStore.shared.adoptTrakt(metaId: imdb, ids: ids) }
         }
+        // Taken off your Trakt history altogether.
+        if watchedMovies != nil { WatchedStore.shared.dropFromTrakt(notIn: listedMovies, series: false) }
+        if watchedShows != nil { WatchedStore.shared.dropFromTrakt(notIn: listedShows, series: true) }
+        }
 
         if rated1 != nil || rated2 != nil {
-            var all: [String: Int] = [:]
+            // One of the two lists didn't answer: its ratings stay as they were.
+            var all: [String: Int] = rated1 != nil && rated2 != nil ? [:] : ratings
             for entry in (rated1 ?? []) + (rated2 ?? []) {
                 guard let rating = (entry["rating"] as? NSNumber)?.intValue,
                       let imdb = Self.imdb(entry["movie"] ?? entry["show"]) else { continue }

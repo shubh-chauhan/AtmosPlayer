@@ -36,6 +36,9 @@ enum MetaCache {
         /// The gaps were already filled from the other sources.
         var enriched: Bool
         var savedAt: Date
+        /// The addon's own episode ids in its order, before other sources added any: Stremio's
+        /// watched marks are counted along this list.
+        var addonVideoIds: [String]?
 
         func isFresh(_ policy: MetaCachePolicy = .current, now: Date = Date()) -> Bool {
             now.timeIntervalSince(savedAt) < policy.ttl(for: meta)

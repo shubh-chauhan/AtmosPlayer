@@ -139,7 +139,7 @@ struct AppSettingsView: View {
                 } header: {
                     Text("Browsing")
                 } footer: {
-                    Text("Muted trailers play in the big cards on Home and behind title pages after a moment. Never in Low Power Mode.")
+                    Text("Muted trailers play in the big cards on Home and behind title pages after a moment. Never in Low Power Mode or Low Data Mode.")
                 }
 
                 Section {
@@ -249,6 +249,8 @@ struct AppSettingsView: View {
                                 Text(Locale.current.localizedString(forRegionCode: code) ?? code).tag(code)
                             }
                         }
+                        // Home's rows belong to a country: they are fetched again for the new one.
+                        .onChange(of: region) { Task { await HomeFeed.shared.load(force: true) } }
                     } header: {
                         Text("Where to Watch")
                     } footer: {

@@ -6,7 +6,7 @@ name: Build unsigned IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'improve/**']
   workflow_dispatch:
 
 concurrency:
@@ -178,7 +178,7 @@ jobs:
               "subtitle": "Atmos and Dolby Vision player",
               "localizedDescription": description,
               "iconURL": f"{raw}/icon.png",
-              "tintColor": "6B66FF",
+              "tintColor": "FF4D42",
               "category": "entertainment",
               "screenshots": [],
               "versions": [version],

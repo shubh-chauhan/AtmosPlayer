@@ -411,6 +411,7 @@ struct SearchScreen: View {
     @EnvironmentObject private var addons: AddonStore
     @ObservedObject private var feed = HomeFeed.shared
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var connection = Connection.shared
     @Namespace private var zoom
 
     @State private var query = ""
@@ -477,6 +478,10 @@ struct SearchScreen: View {
                                 .padding(.horizontal, Device.margin)
                                 .padding(.top, 8)
                                 .accessibilityLabel("Searching")
+                            } else if !connection.online {
+                                ContentUnavailableView("You're Offline", systemImage: "wifi.slash",
+                                                       description: Text("The search runs as soon as the connection is back."))
+                                    .padding(.top, 60)
                             } else {
                                 ContentUnavailableView.search(text: trimmed)
                                     .padding(.top, 60)
@@ -504,7 +509,8 @@ struct SearchScreen: View {
             .onSubmit(of: .search) { remember(trimmed) }
             .modifier(BrowseDestinations(zoom: zoom))
             .environment(\.zoomNamespace, zoom)
-            .task(id: trimmed) { await search(trimmed) }
+            // Also when the connection comes back.
+            .task(id: "\(connection.online)|\(trimmed)") { await search(trimmed) }
             // "Search Atmos Player for …" from Siri or Shortcuts.
             .task(id: router.revision) {
                 if case .search(let text)? = router.pending {
@@ -557,7 +563,8 @@ struct SearchScreen: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(people) { person in
-                        NavigationLink(value: PersonRoute(name: person.name)) {
+                        NavigationLink(value: PersonRoute(name: person.name, tmdbId: Int(person.id.replacingOccurrences(of: "tmdb-", with: "")),
+                                                          photo: person.photo)) {
                             VStack(spacing: 6) {
                                 PersonAvatar(name: person.name, size: Device.size(76), photoURL: person.photo)
                                 Text(person.name)
@@ -675,7 +682,8 @@ struct SearchScreen: View {
         }
         // Back from a title or another tab: its results are still showing.
         guard text != completedQuery || shownQuery != text else { return }
-        defer { if !Task.isCancelled { completedQuery = text } }
+        // An empty answer without a connection isn't an answer: it is asked again.
+        defer { if !Task.isCancelled, connection.online || !results.isEmpty { completedQuery = text } }
         // Wait until typing pauses; a newer keystroke cancels this task.
         try? await Task.sleep(nanoseconds: 300_000_000)
         if Task.isCancelled { return }

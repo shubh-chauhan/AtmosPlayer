@@ -125,6 +125,9 @@ private struct Stars: View {
 /// A person shown on a title page; opens their other titles.
 struct PersonRoute: Hashable {
     let name: String
+    /// TMDB's id, when the person came from its search.
+    var tmdbId: Int? = nil
+    var photo: String? = nil
 }
 
 struct CastShelf: View {
@@ -161,7 +164,7 @@ struct CastShelf: View {
     var body: some View {
         Shelf(title: "Cast & Crew", spacing: 16) {
             ForEach(people, id: \.name) { person in
-                NavigationLink(value: PersonRoute(name: person.name)) {
+                NavigationLink(value: PersonRoute(name: person.name, photo: photo(person.name))) {
                     VStack(spacing: 8) {
                         PersonAvatar(name: person.name, size: 76, photoURL: photo(person.name))
                         VStack(spacing: 2) {
@@ -292,7 +295,7 @@ struct PersonAvatar: View {
     }
 }
 
-/// Everything Cinemeta finds for a person's name, movies and series.
+/// A person's movies and series: their credits on TMDB, else what Cinemeta finds for the name.
 struct PersonScreen: View {
     let route: PersonRoute
     @State private var movies: [MetaPreview] = []
@@ -308,7 +311,7 @@ struct PersonScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(spacing: 18) {
-                    PersonAvatar(name: route.name, size: Device.size(108))
+                    PersonAvatar(name: route.name, size: Device.size(108), photoURL: route.photo)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(route.name).font(.title.bold()).foregroundStyle(.white)
                         if let tagline = info.tagline, !tagline.isEmpty {
@@ -361,6 +364,14 @@ struct PersonScreen: View {
             withAnimation(.easeOut(duration: 0.2)) { info = found }
         }
         .task {
+            if TMDB.isConfigured, let known = await TMDBCatalog.filmography(name: route.name, id: route.tmdbId), !known.isEmpty {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    movies = known.filter { $0.type == "movie" }
+                    series = known.filter { $0.type == "series" }
+                    loading = false
+                }
+                return
+            }
             async let m = Cinemeta.search(type: "movie", route.name)
             async let s = Cinemeta.search(type: "series", route.name)
             let (foundMovies, foundSeries) = await (m, s)

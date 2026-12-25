@@ -10,7 +10,7 @@ struct DownloadEntry: Identifiable, Codable, Hashable {
     let id: String
     let video: VideoRef
     /// The link it is fetched from, with the headers the addon asked for.
-    let source: String
+    var source: String
     var headers: [String: String] = [:]
     /// The addon's name for the stream ("4K DV Atmos…"), shown under the title.
     var label: String?
@@ -23,6 +23,10 @@ struct DownloadEntry: Identifiable, Codable, Hashable {
     var error: String?
     /// Held by the user; the transfer is kept and carries on from the same place.
     var paused: Bool?
+    /// The addon stream it came from, to ask for a new link when this one has expired.
+    var stream: SavedStream?
+    /// The server refused the link: the next try needs a new one.
+    var linkExpired: Bool?
 
     var fraction: Double { total > 0 ? min(Double(received) / Double(total), 1) : 0 }
 }
@@ -68,7 +72,7 @@ final class DownloadStore: NSObject, ObservableObject {
 
     private override init() {
         super.init()
-        entries = DiskStore.load(Self.key, as: [DownloadEntry].self) ?? []
+        entries = DiskStore.loadList(Self.key, of: DownloadEntry.self)
         // Downloads that were running when the app was closed: still running in the session,
         // or lost (the app was force-quit), in which case they are offered for retry.
         session.getAllTasks { tasks in
@@ -113,6 +117,11 @@ final class DownloadStore: NSObject, ObservableObject {
         entries.first { $0.video.videoId == videoId }
     }
 
+    /// The finished copy of a movie or episode, also while another version of it downloads.
+    func finished(_ videoId: String) -> DownloadEntry? {
+        entries.first { $0.video.videoId == videoId && fileURL($0) != nil }
+    }
+
     func fileURL(_ entry: DownloadEntry) -> URL? {
         guard entry.phase == .done, let name = entry.fileName else { return nil }
         let url = Self.folder.appendingPathComponent(name)
@@ -129,10 +138,11 @@ final class DownloadStore: NSObject, ObservableObject {
 
     // MARK: Actions
 
-    func start(video: VideoRef, url: URL, headers: [String: String], label: String?) {
-        if let existing = entry(forVideo: video.videoId) { remove(existing) }
+    func start(video: VideoRef, url: URL, headers: [String: String], label: String?, stream: SavedStream? = nil) {
+        // A finished copy stays until the new one is complete (see `finished(id:)`).
+        for old in entries where old.video.videoId == video.videoId && fileURL(old) == nil { remove(old) }
         let entry = DownloadEntry(id: UUID().uuidString, video: video, source: url.absoluteString,
-                                  headers: headers, label: label)
+                                  headers: headers, label: label, stream: stream)
         entries.insert(entry, at: 0)
         save()
         launch(entry)
@@ -140,13 +150,45 @@ final class DownloadStore: NSObject, ObservableObject {
 
     func retry(_ entry: DownloadEntry) {
         guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+        let needsLink = entries[index].linkExpired == true
         entries[index].phase = .downloading
-        entries[index].received = 0
+        // What had arrived before an interruption is kept and carried on from.
+        if Self.resumeData(entry.id) == nil { entries[index].received = 0 }
         entries[index].paused = nil
         entries[index].error = nil
+        entries[index].linkExpired = nil
         save()
-        launch(entries[index])
+        guard needsLink, let stream = entry.stream else { return launch(entries[index]) }
+        Task {
+            // The link expired: the addon is asked for the same release again.
+            var fresh: StremioStream?
+            if let addon = AddonStore.current?.addons.first(where: { $0.id == stream.addonId }),
+               let streams = try? await StremioClient.streams(addon, type: entry.video.type, id: entry.video.videoId) {
+                fresh = stream.renewed(in: streams)
+            }
+            // Cancelled while asking.
+            guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].phase == .downloading else { return }
+            if let fresh, let url = fresh.playableURL {
+                entries[index].source = url.absoluteString
+                entries[index].headers = fresh.requestHeaders
+                entries[index].stream = SavedStream(fresh, addonId: stream.addonId, videoId: entry.video.videoId)
+                save()
+            }
+            launch(entries[index])
+        }
     }
+
+    // MARK: Carrying on after an interruption
+
+    nonisolated private static func resumeFile(_ id: String) -> URL {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("download-resume", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(id)
+    }
+
+    nonisolated private static func resumeData(_ id: String) -> Data? { try? Data(contentsOf: resumeFile(id)) }
+    nonisolated private static func forgetResume(_ id: String) { try? FileManager.default.removeItem(at: resumeFile(id)) }
 
     /// Holds a running download, or lets a held one carry on. Nothing downloaded is lost.
     func setPaused(_ paused: Bool, _ entry: DownloadEntry) {
@@ -172,6 +214,7 @@ final class DownloadStore: NSObject, ObservableObject {
         if let name = entry.fileName {
             try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name))
         }
+        Self.forgetResume(id)
         entries.removeAll { $0.id == id }
         save()
     }
@@ -181,10 +224,19 @@ final class DownloadStore: NSObject, ObservableObject {
     }
 
     private func launch(_ entry: DownloadEntry) {
-        guard let url = URL(string: entry.source) else { return }
-        var request = URLRequest(url: url)
-        for (field, value) in entry.headers { request.setValue(value, forHTTPHeaderField: field) }
-        let task = session.downloadTask(with: request)
+        let task: URLSessionDownloadTask
+        if let data = Self.resumeData(entry.id) {
+            // Used once: a task that fails again hands back newer data.
+            Self.forgetResume(entry.id)
+            task = session.downloadTask(withResumeData: data)
+        } else {
+            guard let url = URL(string: entry.source) else {
+                return failed(id: entry.id, message: "The link isn't valid")
+            }
+            var request = URLRequest(url: url)
+            for (field, value) in entry.headers { request.setValue(value, forHTTPHeaderField: field) }
+            task = session.downloadTask(with: request)
+        }
         task.taskDescription = entry.id
         task.resume()
     }
@@ -216,14 +268,19 @@ final class DownloadStore: NSObject, ObservableObject {
         entries[index].received = size
         entries[index].total = size
         entries[index].error = nil
+        entries[index].linkExpired = nil
+        let videoId = entries[index].video.videoId
         save()
+        // The version this one replaces goes now that the new one is here.
+        for old in entries where old.video.videoId == videoId && old.id != id { remove(old) }
     }
 
-    private func failed(id: String, message: String) {
+    private func failed(id: String, message: String, linkExpired: Bool = false) {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].phase != .done else { return }
         entries[index].phase = .failed
         entries[index].error = message
         entries[index].paused = nil
+        entries[index].linkExpired = linkExpired ? true : nil
         save()
     }
 }
@@ -243,7 +300,11 @@ extension DownloadStore: URLSessionDownloadDelegate {
         guard let id = downloadTask.taskDescription else { return }
         let response = downloadTask.response as? HTTPURLResponse
         if let status = response?.statusCode, !(200..<300).contains(status) {
-            Task { @MainActor in self.failed(id: id, message: "The server answered \(status)") }
+            let expired = [401, 403, 404, 410].contains(status)
+            Task { @MainActor in
+                self.failed(id: id, message: expired ? "The link expired. Tap to get a new one" : "The server answered \(status)",
+                            linkExpired: expired)
+            }
             return
         }
         let mime = (response?.mimeType ?? "").lowercased()
@@ -272,6 +333,10 @@ extension DownloadStore: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let id = task.taskDescription else { return }
+        // Also when the app was force-quit (iOS reports that as cancelled at the next launch).
+        if let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+            try? data.write(to: Self.resumeFile(id), options: .atomic)
+        }
         if (error as NSError).code == NSURLErrorCancelled { return }
         let message = error.localizedDescription
         Task { @MainActor in self.failed(id: id, message: message) }
@@ -291,6 +356,8 @@ extension DownloadStore: URLSessionDownloadDelegate {
 struct DownloadsSection: View {
     @ObservedObject private var store = DownloadStore.shared
     @EnvironmentObject private var coordinator: PlayerCoordinator
+    @EnvironmentObject private var addons: AddonStore
+    @State private var opening = false
 
     var body: some View {
         if !store.entries.isEmpty {
@@ -302,16 +369,28 @@ struct DownloadsSection: View {
             } header: {
                 Text("Downloads")
             } footer: {
-                Text("\(Self.size(store.totalBytes)) on this \(Device.name). Tap a download to pause or resume it. Swipe left or touch and hold to delete. Downloads continue in the background.")
+                Text("\(Self.size(store.totalBytes)) on this \(Device.name). Tap a download to pause or resume it. Swipe left or touch and hold to delete. Downloads continue in the background.\(notice)")
             }
         }
+    }
+
+    /// Why the Dynamic Island shows nothing outside the app, when something stands in the way.
+    private var notice: String {
+        guard DownloadActivityController.enabled, let problem = DownloadActivityController.shared.problem else { return "" }
+        return "\n\nProgress outside the app: \(problem)"
     }
 
     private func open(_ entry: DownloadEntry) {
         switch entry.phase {
         case .done:
             if let url = store.fileURL(entry) {
-                coordinator.play(DownloadPlayback.item(entry, url: url))
+                guard !opening else { return }
+                opening = true
+                Task {
+                    let queue = await QuickPlay.queue(after: entry.video, addons: addons)
+                    coordinator.play(DownloadPlayback.item(entry, url: url, queue: queue))
+                    opening = false
+                }
             } else {
                 store.retry(entry)
             }
@@ -424,7 +503,7 @@ struct DownloadRow: View {
         case .downloading:
             VStack(alignment: .leading, spacing: 3) {
                 ProgressView(value: entry.fraction)
-                    .tint(Brand.accent)
+                    .tint(.blue)
                 Text(progressText)
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }

@@ -64,9 +64,13 @@ struct PlayerView: View {
     /// Sleep timer: minutes until playback pauses, `SleepTimer.endOfEpisode`, or nil for off.
     @State private var sleepChoice: Int?
     @State private var sleepTask: Task<Void, Never>?
-    /// One quiet retry per item when a stream fails mid-playback (a dropped connection,
-    /// a debrid link that expired), resuming where it stopped.
-    @State private var retriedItemId: UUID?
+    /// Quiet attempts to carry on after a failure (the same link again, then a new link for the
+    /// same release). Back to 0 after a minute of good playback.
+    @State private var recoveries = 0
+    @State private var recovering = false
+    /// Whether it was playing or paused before a failure, to come back the same way.
+    @State private var wasPlaying = true
+    @State private var startPaused = false
     /// The item the engine has opened. Until then its clock and length are the last title's.
     @State private var loadedItemId: UUID?
     /// The episode whose Up Next countdown was cancelled: it does not start again at the end.
@@ -147,6 +151,14 @@ struct PlayerView: View {
                     if boosting {
                         SpeedBoostPill().transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
+                    if status.soundMissing {
+                        Label("This stream's sound can't be played here. Try another stream.", systemImage: "speaker.slash.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .glass(Capsule())
+                    }
                     // Volume shows only in the system's own indicator, which iOS always draws.
                     if let hud, hud.kind == .brightness {
                         AdjustmentHUDView(hud: hud).transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -161,6 +173,14 @@ struct PlayerView: View {
                 if !starting {
                     BufferingIndicator(engine: engine)
                 }
+                if recovering && !starting {
+                    ProgressView("Reconnecting")
+                        .controlSize(.large)
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                        .allowsHitTesting(false)
+                }
+                if !locked { shortcuts }
 
                 if let seekFlash {
                     SeekFlashView(flash: seekFlash)
@@ -232,7 +252,6 @@ struct PlayerView: View {
             // Another title replacing this one (widget, Siri, a link) saves this one's place first.
             coordinator.saveCurrent = { recordProgress(push: true) }
             PlayerBrightness.shared.enter()
-            UIApplication.shared.isIdleTimerDisabled = true
             // iPad plays in whichever way it is held; iPhone turns to landscape.
             OrientationLock.set(Device.isPad ? .all : .landscape)
             pip.attach(engine)
@@ -270,7 +289,12 @@ struct PlayerView: View {
             // or playing as it was left, so it shows at once and Play works.
             if phase == .active { Task { await restoreAfterBackground(play: playingWhenLeft) } }
         }
+        // The screen stays on while something plays or loads; left paused, it may sleep as usual.
+        .onChange(of: keepsAwake, initial: true) { _, awake in
+            UIApplication.shared.isIdleTimerDisabled = awake
+        }
         .onChange(of: status.state) { _, state in
+            if state == .playing { wasPlaying = true } else if state == .paused { wasPlaying = false }
             if state == .paused, scenePhase != .active, !engine.needsForegroundVideoRestore { playingWhenLeft = false }
             if case .error(let message) = state {
                 handlePlaybackFailure(message)
@@ -289,6 +313,25 @@ struct PlayerView: View {
                 withAnimation(.snappy(duration: 0.22)) { playIntent = nil }
             }
         }
+    }
+
+    private var keepsAwake: Bool {
+        loadError == nil && (status.state == .playing || status.busy || starting || recovering || nextState != .idle)
+    }
+
+    /// Keyboard (iPad): space plays and pauses, the arrows skip, F fills the screen, Esc closes.
+    private var shortcuts: some View {
+        Group {
+            Button("Play or Pause") { if hasStarted { togglePlayback() } }.keyboardShortcut(.space, modifiers: [])
+            Button("Skip Back") { if hasStarted { skip(-skipSeconds, flash: true) } }.keyboardShortcut(.leftArrow, modifiers: [])
+            Button("Skip Forward") { if hasStarted { skip(skipSeconds, flash: true) } }.keyboardShortcut(.rightArrow, modifiers: [])
+            Button("Fill or Fit") { setFill(!fill) }.keyboardShortcut("f", modifiers: [])
+            Button("Close") { if sidePanel != nil { closePanel() } else { close() } }.keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: Panels
@@ -319,6 +362,10 @@ struct PlayerView: View {
                                 subtitleBackground: $subtitleBackground, skipSeconds: $skipSeconds)
         case .chapters:
             ChapterListPanel(engine: engine) { closePanel() }
+        case .streams:
+            if let video = item.watch {
+                PlayerStreamsPanel(video: video, current: item.stream) { stream in switchStream(to: stream) }
+            }
         }
     }
 
@@ -679,7 +726,7 @@ struct PlayerView: View {
     }
 
     private var moreMenu: some View {
-        MoreMenuButton(fill: fill, hasChapters: status.hasChapters, sleep: sleepChoice,
+        MoreMenuButton(fill: fill, hasChapters: status.hasChapters, hasStreams: item.watch != nil, sleep: sleepChoice,
                        onOpen: holdControls) { action in
             menuHeld = false
             switch action {
@@ -693,6 +740,7 @@ struct PlayerView: View {
             case .tracks: openPanel(.tracks)
             case .settings: openPanel(.settings)
             case .details: openPanel(.details)
+            case .streams: openPanel(.streams)
             case .lock:
                 withAnimation { locked = true }
                 scheduleHide()
@@ -763,6 +811,8 @@ struct PlayerView: View {
 
     private func startNextCountdown() {
         guard autoplayCancelledFor != item.id else { return }
+        // A stand-in clip ("still downloading…") isn't the episode: nothing follows it.
+        guard engine.duration >= PlaybackEnd.shortestTitle else { return }
         guard sleepChoice != SleepTimer.endOfEpisode else { return }
         guard !item.queue.isEmpty, nextState == .idle, Prefs.bool(Prefs.autoplayNext, default: true) else { return }
         let seconds = UserDefaults.standard.object(forKey: Prefs.nextCountdown) as? Int ?? 8
@@ -802,6 +852,7 @@ struct PlayerView: View {
             onlineSubtitles = []
             addedSubtitleURLs = [:]
             startAt = nil
+            recoveries = 0
             subtitleOffset = 0
             let stills = stills
             Task { await stills.reset() }
@@ -813,21 +864,71 @@ struct PlayerView: View {
 
     // MARK: Loading
 
+    /// A stream that failed carries on by itself where it can: the same link again after a dropped
+    /// connection, then a new link for the same release (debrid links expire). Only then an error.
     private func handlePlaybackFailure(_ message: String) {
-        // Keep the place first, so a retry (automatic or Try Again) resumes there.
-        recordProgress(push: false)
-        if engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
-        if retriedItemId != item.id, hasStarted || engine.clock.currentTime > 0 {
-            retriedItemId = item.id
-            let failedId = item.id
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard item.id == failedId, case .error = engine.state else { return }
+        // The engine reports a failed open twice (thrown, and as its state).
+        guard !recovering, loadError == nil else { return }
+        // Keep the place first, in the accounts too, so any retry resumes there.
+        recordProgress(push: true)
+        let opened = loadedItemId == item.id
+        if opened, engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
+        let info = engine.errorInfo
+        // The link itself is dead, not the connection.
+        let refused = info?.kind == .sourceRefused && [401, 403, 404, 410].contains(info?.underlyingCode ?? 0)
+        let renew = refused || recoveries > 0
+        guard recoveries < 2 else { return giveUp(message, refused: refused) }
+        recoveries += 1
+        recovering = true
+        let failed = item
+        let paused = opened && !wasPlaying
+        // A server that asked to slow down gets a pause before it is asked again.
+        let wait: UInt64 = info?.kind == .sourceRateLimited ? 8 : 1
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            await Connection.shared.waitUntilOnline(atMost: 120)
+            let stillHere = { item.id == failed.id && coordinator.current?.id == openedId && !closing }
+            guard stillHere() else { recovering = false; return }
+            guard renew else {
+                startPaused = paused
+                recovering = false
+                return await load()
+            }
+            let fresh = await QuickPlay.renewed(failed, addons: addons)
+            recovering = false
+            guard stillHere() else { return }
+            if let fresh {
+                startPaused = paused
+                item = fresh
+            } else if refused {
+                giveUp(message, refused: true)
+            } else {
+                // No newer link: this one gets a last try.
+                startPaused = paused
                 await load()
             }
-            return
         }
-        loadError = "Playback stopped.\n\(message)"
+    }
+
+    private func giveUp(_ message: String, refused: Bool) {
+        // Only a link the server refused is forgotten, so the next Play offers the stream list.
+        // After a bad connection the remembered stream is still the right one.
+        if refused, item.stream != nil, let title = item.watch?.metaId { LastStreamStore.shared.forget(title) }
+        loadError = refused ? "This link no longer works." : "This stream stopped.\n\(message)"
+    }
+
+    /// Another stream for the same movie or episode, from the same place.
+    private func switchStream(to stream: SavedStream) {
+        guard let video = item.watch, var next = QuickPlay.item(video: video, queue: item.queue, stream: stream) else { return }
+        recordProgress(push: false)
+        if loadedItemId == item.id, engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
+        next.startOver = item.startOver
+        recoveries = 0
+        recovering = false
+        let stills = stills
+        Task { await stills.reset() }
+        item = next
+        closePanel()
     }
 
     private func load() async {
@@ -839,7 +940,11 @@ struct PlayerView: View {
         pendingOnlineSubtitle = nil
         torrent.watch(item.stream)
         let loadingId = item.id
+        // Until it opens, the engine's clock is still the last one's.
+        loadedItemId = nil
         var options = LoadOptions()
+        options.autoplay = !startPaused
+        startPaused = false
         options.confirmAtmos = true
         options.httpHeaders = item.headers
         options.preferredAudioLanguages = AudioPreferences.languages
@@ -880,13 +985,9 @@ struct PlayerView: View {
             // A newer load replaced this one; not a failure.
         } catch {
             // Keep the place this load was asked to start at, so Try Again resumes there.
+            guard item.id == loadingId else { return }
             if startAt == nil { startAt = override }
-            // A remembered link that won't open is forgotten, so the next Play offers the
-            // stream list instead of the same dead link.
-            if !hasStarted, item.stream != nil, let title = item.watch?.metaId {
-                LastStreamStore.shared.forget(title)
-            }
-            loadError = "Could not play this stream.\n\(error.localizedDescription)"
+            handlePlaybackFailure(error.localizedDescription)
         }
     }
 
@@ -894,7 +995,7 @@ struct PlayerView: View {
     /// across a suspension) and keeps the source, position and tracks; it has to be rebuilt
     /// before it can play again. Without this, Play after an app switch sat on a spinner.
     private func restoreAfterBackground(play: Bool) async {
-        guard engine.needsForegroundVideoRestore, loadError == nil else { return }
+        guard engine.needsForegroundVideoRestore, loadError == nil, !recovering else { return }
         do {
             try await engine.reloadAtCurrentPosition { $0.autoplay = play }
         } catch is CancellationError {
@@ -903,6 +1004,7 @@ struct PlayerView: View {
             // Can't be rebuilt in place: open it again where it was.
             recordProgress(push: false)
             if engine.clock.currentTime > 0 { startAt = engine.clock.currentTime }
+            startPaused = !play
             await load()
         }
     }
@@ -910,27 +1012,37 @@ struct PlayerView: View {
     /// Saves the position every 30 seconds while playing (locally only), so a crash or an
     /// app kill loses little.
     private func saveWhilePlaying() async {
+        var good = 0
         while !Task.isCancelled {
             // Cancelled (the next episode took over): `item` is already the new one while the
             // clock is still the old one's, so a save here would mark the new episode watched.
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
-            if engine.state == .playing { recordProgress(push: false) }
+            guard engine.state == .playing else { good = 0; continue }
+            recordProgress(push: false)
+            good += 1
+            if good >= 2 { recoveries = 0 }
         }
     }
 
     private func loadOnlineSubtitles(for id: UUID) async {
         guard let ref = item.watch else { return }
         let sources = addons.supporting("subtitles", type: ref.type, id: ref.videoId)
-        var found: [AddonSubtitle] = []
-        for addon in sources {
-            if let subs = try? await StremioClient.subtitles(addon, type: ref.type, id: ref.videoId) {
-                found.append(contentsOf: subs)
+        // All addons at once, each shown as it answers (in your addon order): a slow one no
+        // longer holds back the rest.
+        await withTaskGroup(of: (Int, [AddonSubtitle]).self) { group in
+            for (index, addon) in sources.enumerated() {
+                group.addTask { (index, (try? await StremioClient.subtitles(addon, type: ref.type, id: ref.videoId)) ?? []) }
+            }
+            var found: [Int: [AddonSubtitle]] = [:]
+            for await (index, subs) in group {
+                guard item.id == id else { return group.cancelAll() }
+                guard !subs.isEmpty else { continue }
+                found[index] = subs
+                onlineSubtitles = found.keys.sorted().flatMap { found[$0] ?? [] }
+                restoreOnlineSubtitle(final: false)
             }
         }
-        if item.id == id {
-            onlineSubtitles = found
-            restoreOnlineSubtitle()
-        }
+        if item.id == id { restoreOnlineSubtitle(final: true) }
     }
 
     /// The movie or show your audio and subtitle picks are remembered for: a show's episodes share them.
@@ -961,9 +1073,12 @@ struct PlayerView: View {
         }
     }
 
-    private func restoreOnlineSubtitle() {
+    /// `final`: every addon has answered. Before that only the very same link is taken, not a
+    /// stand-in in the same language.
+    private func restoreOnlineSubtitle(final: Bool = true) {
         guard case .online(let url, let language)? = pendingOnlineSubtitle,
-              loadedItemId == item.id, !onlineSubtitles.isEmpty else { return }
+              loadedItemId == item.id, !onlineSubtitles.isEmpty,
+              final || onlineSubtitles.contains(where: { $0.url == url }) else { return }
         pendingOnlineSubtitle = nil
         // The same link if the addon still offers it, else the first one in the same language.
         guard let sub = onlineSubtitles.first(where: { $0.url == url })
@@ -1070,14 +1185,23 @@ struct PlayerView: View {
             Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.yellow)
             Text(text).font(.footnote).multilineTextAlignment(.center)
             HStack(spacing: 12) {
+                if item.watch != nil {
+                    Button { openPanel(.streams) } label: {
+                        Text("Other Streams")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18).padding(.vertical, 10)
+                            .background(.white, in: Capsule())
+                            .foregroundStyle(.black)
+                    }
+                }
                 Button {
+                    recoveries = 0
                     Task { await load() }
                 } label: {
                     Text("Try Again")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18).padding(.vertical, 10)
-                        .background(.white, in: Capsule())
-                        .foregroundStyle(.black)
+                        .glass(Capsule(), interactive: true)
                 }
                 Button {
                     close()
@@ -1264,23 +1388,24 @@ struct UpNextOverlay: View {
 
     @State private var dismissed = false
 
-    /// Where the end credits begin.
-    private var creditsStart: Double? {
+    /// Where the end credits begin; `known` when the file says so.
+    private var credits: (start: Double, known: Bool)? {
         let duration = engine.duration
-        guard duration > 120 else { return nil }
+        guard duration > PlaybackEnd.shortestTitle else { return nil }
         if let chapter = engine.mediaChapters.last(where: { chapter in
             let name = chapter.name.lowercased()
             return ["credit", "outro", "ending", "end title", "closing"].contains { name.contains($0) }
         }), chapter.startSeconds > duration * 0.6 {
-            return chapter.startSeconds
+            return (chapter.startSeconds, true)
         }
-        // No chapter: about the last 3 % (45 s to 2 min), where credits usually roll.
-        return duration - min(max(duration * 0.03, 45), 120)
+        // No chapter: about the last 3 % (45 s to 2 min), where credits usually roll. Only a
+        // guess, so the card shows without a countdown: the ending is never cut off.
+        return (duration - min(max(duration * 0.03, 45), 120), false)
     }
 
     private var nearEnd: Bool {
-        guard let creditsStart else { return false }
-        return clock.currentTime >= creditsStart && clock.currentTime < engine.duration
+        guard let credits else { return false }
+        return clock.currentTime >= credits.start && clock.currentTime < engine.duration
     }
 
     var body: some View {
@@ -1307,7 +1432,7 @@ struct UpNextOverlay: View {
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: near && !dismissed)
         .onChange(of: near) { _, now in
             if now {
-                if !dismissed { onNearEnd() }
+                if !dismissed, credits?.known == true { onNearEnd() }
             } else {
                 dismissed = false
                 onLeave()
@@ -1878,16 +2003,17 @@ enum SleepTimer {
 
 /// The ellipsis menu, rebuilt only when Fit/Fill or chapters change.
 struct MoreMenuButton: View, Equatable {
-    enum Action { case fill, chapters, tracks, settings, details, lock, sleep(Int?) }
+    enum Action { case fill, chapters, tracks, settings, details, streams, lock, sleep(Int?) }
 
     let fill: Bool
     let hasChapters: Bool
+    var hasStreams = false
     var sleep: Int? = nil
     let onOpen: () -> Void
     let onAction: (Action) -> Void
 
     static func == (a: Self, b: Self) -> Bool {
-        a.fill == b.fill && a.hasChapters == b.hasChapters && a.sleep == b.sleep
+        a.fill == b.fill && a.hasChapters == b.hasChapters && a.hasStreams == b.hasStreams && a.sleep == b.sleep
     }
 
     var body: some View {
@@ -1900,6 +2026,9 @@ struct MoreMenuButton: View, Equatable {
                 Button("Chapters", systemImage: "list.bullet.rectangle") { onAction(.chapters) }
             }
             Button("Audio & Subtitles", systemImage: "text.bubble") { onAction(.tracks) }
+            if hasStreams {
+                Button("Choose Another Stream", systemImage: "arrow.triangle.2.circlepath") { onAction(.streams) }
+            }
             Button("Playback Settings", systemImage: "slider.horizontal.3") { onAction(.settings) }
             Button("Stream Details", systemImage: "waveform.path.ecg") { onAction(.details) }
             Menu {

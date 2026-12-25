@@ -1,6 +1,21 @@
 import Foundation
 import SwiftUI
 
+/// When a video counts as watched to the end: one rule for every list, account and the player.
+enum PlaybackEnd {
+    /// Shorter than this isn't a title but a stand-in clip ("still downloading…") an addon or
+    /// debrid service sends: it is never saved as progress, marked watched or followed by the next.
+    static let shortestTitle = 120.0
+
+    /// The credits: the last 5 % (at least two minutes), but never more than the last tenth, so
+    /// a short video isn't "watched" from its first second.
+    static func tail(of duration: Double) -> Double { min(max(120, duration * 0.05), duration * 0.1) }
+
+    static func reached(_ position: Double, of duration: Double) -> Bool {
+        duration > 0 && position > duration - tail(of: duration)
+    }
+}
+
 /// One playable video in Stremio terms: a movie, or one episode of a series.
 struct VideoRef: Hashable, Codable {
     let type: String
@@ -87,10 +102,14 @@ final class AddonStore: ObservableObject {
         let manifest: Data
     }
 
+    /// The app's one store, for work that starts outside a screen (a download's new link).
+    private(set) static weak var current: AddonStore?
+
     private let key = "addons.v1"
     private let seededKey = "addons.seeded"
 
     init() {
+        Self.current = self
         if let stored = DiskStore.load(key, as: [Stored].self) {
             var loaded: [InstalledAddon] = []
             for entry in stored {
@@ -154,12 +173,24 @@ final class AddonStore: ObservableObject {
             !adopted.contains { $0.id == local.id } && !previous.contains(local.id)
         }
         UserDefaults.standard.set(adopted.map(\.id), forKey: accountIdsKey)
-        let merged = adopted + extras
+        // Your own order from the Stremio tab, once you changed it; new ones go last.
+        let order = UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []
+        let merged = Self.sorted(adopted + extras, by: order, id: \.id)
         // Skip the save (and the Home reload it triggers) when nothing changed.
         let unchanged = merged.map { "\($0.id)|\($0.transportURL)" } == addons.map { "\($0.id)|\($0.transportURL)" }
         addons = merged
         UserDefaults.standard.set(true, forKey: seededKey)
         if !unchanged { save() }
+    }
+
+    /// The order set by dragging, kept over the account's.
+    static let orderKey = "addons.order"
+
+    static func sorted<T>(_ list: [T], by order: [String], id: (T) -> String) -> [T] {
+        list.enumerated().sorted { a, b in
+            let x = order.firstIndex(of: id(a.element)) ?? .max, y = order.firstIndex(of: id(b.element)) ?? .max
+            return x == y ? a.offset < b.offset : x < y
+        }.map(\.element)
     }
 
     /// Addons removed here stay removed even though the Stremio account still lists them.
@@ -180,6 +211,7 @@ final class AddonStore: ObservableObject {
 
     func move(from source: IndexSet, to destination: Int) {
         addons.move(fromOffsets: source, toOffset: destination)
+        UserDefaults.standard.set(addons.map(\.id), forKey: Self.orderKey)
         save()
     }
 
@@ -221,11 +253,13 @@ final class WatchStore: ObservableObject {
         let updated: Date
         let modified: Date
         let continueWatching: Bool
+        /// When Stremio last saw it played; nil if never.
+        var lastWatched: Date? = nil
     }
 
     @Published private(set) var entries: [Entry] = []
-    /// Set by the app to forward progress to the Stremio account.
-    var onRecord: ((VideoRef, Double, Double) -> Void)?
+    /// Set by the app to forward progress to the Stremio account (with the episode after a finished one).
+    var onRecord: ((VideoRef, Double, Double, VideoRef?) -> Void)?
     private let key = "watch.v1"
     private let limit = 40
 
@@ -247,10 +281,14 @@ final class WatchStore: ObservableObject {
                     var ref = snapshot.ref
                     // Keep the nicer artwork and episode title known locally for the same episode.
                     if let local, local.ref.videoId == ref.videoId { ref = local.ref }
-                    byTitle[snapshot.ref.metaId] = Entry(ref: ref, position: snapshot.position,
+                    // A millisecond in: Stremio's way of saying "this episode is next".
+                    byTitle[snapshot.ref.metaId] = Entry(ref: ref, position: snapshot.position < 1 ? 0 : snapshot.position,
                                                          duration: snapshot.duration, updated: snapshot.updated)
                 }
-            } else if dropsCleared, let local, local.position > 0, snapshot.modified > local.updated + 60 {
+            } else if dropsCleared, let local, local.position > 0, snapshot.modified > local.updated + 60,
+                      // Only when Stremio knew of this session: a later change to the title (a ✓ on an
+                      // old episode, say) doesn't clear a resume point that never reached it.
+                      let seen = snapshot.lastWatched, seen > local.updated - 120 {
                 byTitle[snapshot.ref.metaId] = nil
             }
         }
@@ -262,7 +300,7 @@ final class WatchStore: ObservableObject {
     }
 
     init() {
-        entries = DiskStore.load(key, as: [Entry].self) ?? []
+        entries = DiskStore.loadList(key, of: Entry.self)
     }
 
     /// Resume point for a video, or nil to start from the beginning.
@@ -278,10 +316,9 @@ final class WatchStore: ObservableObject {
     /// next one at its start, so the series continues where you are; a finished movie leaves.
     /// `push` sends it to the Stremio account too (on close / background, not every save).
     func record(_ ref: VideoRef, position: Double, duration: Double, next: VideoRef? = nil, push: Bool = true) {
-        guard position.isFinite, duration.isFinite, duration > 0 else { return }
-        let finished = position > duration - max(120, duration * 0.05)
-        guard position >= 30 || finished else { return }
-        if push { onRecord?(ref, position, duration) }
+        guard position.isFinite, duration.isFinite, duration >= PlaybackEnd.shortestTitle, position >= 30 else { return }
+        let finished = PlaybackEnd.reached(position, of: duration)
+        if push { onRecord?(ref, position, duration, finished ? next : nil) }
         if finished { WatchedStore.shared.markFinished(ref) }
         // One entry per title: a new episode replaces the previous one of the same series.
         var updated = entries.filter { $0.ref.videoId != ref.videoId && $0.ref.metaId != ref.metaId }

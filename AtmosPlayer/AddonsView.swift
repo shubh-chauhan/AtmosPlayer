@@ -41,8 +41,7 @@ struct AddonsView: View {
                         Spacer()
                         if installing { ProgressView() }
                         Button("Install") { Task { await install() } }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Brand.accent)
+                            .buttonStyle(PrimaryButtonStyle())
                             .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || installing)
                     }
                     if let status {
@@ -111,8 +110,7 @@ struct AddonsView: View {
                 Button(serverDraft == serverURL && !serverURL.isEmpty ? "Test" : "Save") {
                     Task { await saveServer() }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Brand.accent)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(serverDraft.trimmingCharacters(in: .whitespaces).isEmpty || checkingServer)
             }
             if let serverStatus {

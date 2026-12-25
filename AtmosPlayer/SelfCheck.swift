@@ -17,6 +17,8 @@ enum SelfCheck {
         checkSearch()
         checkAdditions()
         checkDownloadActivity()
+        checkWatchSync()
+        checkStreams()
         if failures.isEmpty {
             print("SELFCHECK PASS")
         } else {
@@ -453,6 +455,73 @@ enum SelfCheck {
         }
         expect(ImagePipeline.isStale(response(daysAgo: 40)) && !ImagePipeline.isStale(response(daysAgo: 2)), "image expiry by Date header")
     }
+
+    /// Finished or not, ✓ marks and saved writes: what must never be lost or marked by mistake.
+    private static func checkWatchSync() {
+        expect(PlaybackEnd.reached(5_300, of: 5_400) && !PlaybackEnd.reached(5_000, of: 5_400), "a film ends in its credits")
+        expect(!PlaybackEnd.reached(60, of: 130) && PlaybackEnd.reached(125, of: 130), "a short video isn't watched from the start")
+        expect(!PlaybackEnd.reached(0, of: 0), "no length, not watched")
+
+        let ids = (1...20).map { "tt1:1:\($0)" }
+        let marks: Set<String> = [ids[0], ids[8], ids[12]]
+        let field = WatchedBitfield.encode(marks, videoIds: ids)
+        expect(field.flatMap { WatchedBitfield.decode($0, videoIds: ids) } == marks, "✓ marks round-trip")
+        expect(WatchedBitfield.decode("rubbish", videoIds: ids) == nil, "unreadable marks aren't read as none")
+
+        let first = PendingWrites.Op.stremioWatched(metaId: "tt1", type: "series", watched: ["a"], videoIds: ["a", "b"], on: ["a"], off: [])
+        let second = PendingWrites.Op.stremioWatched(metaId: "tt1", type: "series", watched: ["b"], videoIds: ["a", "b"], on: ["b"], off: ["a"])
+        if case let .stremioWatched(_, _, _, _, on, off) = second.merged(over: first) {
+            expect(on == ["b"] && off == ["a"], "a later unmark wins over an earlier mark")
+        } else { expect(false, "merged writes keep their kind") }
+
+        // Writes and downloads saved by the last version still open.
+        let old = Data(#"[{"stremioWatched":{"metaId":"tt1","type":"series","watched":["a"]}},{"unknown":{}}]"#.utf8)
+        let ops = (try? JSONDecoder().decode([LossyElement<PendingWrites.Op>].self, from: old))?.compactMap(\.value)
+        expect(ops?.count == 1, "older saved writes open, a broken one is skipped")
+        let entry = Data((#"{"id":"1","video":{"type":"movie","metaId":"tt1","videoId":"tt1","name":"A"},"source":"https://a.example/1","#
+            + #""headers":{},"phase":"done","received":5,"total":5,"added":0}"#).utf8)
+        expect((try? JSONDecoder().decode(DownloadEntry.self, from: entry))?.phase == .done, "older downloads open")
+
+        // Late "watched" goes to Trakt's history with its own date, not as watched now.
+        let ref = VideoRef(type: "movie", metaId: "tt1", videoId: "tt1", name: "A", poster: nil, episodeLabel: nil)
+        let now = Date()
+        let late = PendingWrites.Op.traktScrobble(ref: ref, progress: 95, at: now.addingTimeInterval(-86_400))
+        let live = PendingWrites.Op.traktScrobble(ref: ref, progress: 95, at: now)
+        expect(TraktAccount.request(for: late, now: now)?.path == "/sync/history", "a late scrobble keeps its date")
+        expect(TraktAccount.request(for: live, now: now)?.path == "/scrobble/stop", "a live scrobble stays one")
+
+        expect(AddonStore.sorted(["c", "a", "b"], by: ["b", "a"], id: { $0 }) == ["b", "a", "c"], "your addon order is kept")
+    }
+
+    /// Next up, finding a stream again and its languages.
+    private static func checkStreams() {
+        let list = (1...3).map { episode("tt1:1:\($0)", 1, $0) }
+        func next(_ seen: Set<String>) -> String? { EpisodeQueue.nextUp(in: list) { seen.contains($0) }?.id }
+        expect(next([]) == "tt1:1:1" && next(["tt1:1:1"]) == "tt1:1:2", "next up follows the last ✓")
+        expect(next(["tt1:1:1", "tt1:1:3"]) == "tt1:1:2", "a skipped episode is next before 'all caught up'")
+        expect(next(["tt1:1:1", "tt1:1:2", "tt1:1:3"]) == nil, "all watched: nothing is next")
+
+        func streams(_ json: String) -> [StremioStream] {
+            (try? JSONDecoder().decode([StremioStream].self, from: Data(json.utf8))) ?? []
+        }
+        let old = streams(#"[{"name":"A","title":"Movie 2160p","url":"https://a.example/old"}]"#)
+        let fresh = streams(#"[{"name":"A","title":"Movie 2160p","url":"https://a.example/old"},"#
+            + #"{"name":"A","title":"Movie 1080p","url":"https://a.example/other"},"#
+            + #"{"name":"A","title":"Movie 2160p","url":"https://a.example/new"}]"#)
+        if let stream = old.first {
+            let saved = SavedStream(stream, addonId: "x", videoId: "tt1")
+            expect(saved.renewed(in: fresh)?.url == "https://a.example/new", "a dead link is renewed with the same release")
+            expect(saved.renewed(in: old) == nil, "the dead link itself isn't a new one")
+        } else { expect(false, "streams decode") }
+
+        func languages(_ title: String) -> Set<StreamFilter> {
+            streams("[{\"name\":\"\(title)\",\"url\":\"https://a.example/1\"}]").first?.traits.languages ?? []
+        }
+        expect(languages("Movie 1080p Hindi + English") == [.hindi, .english, .multiAudio], "two languages are multi-audio")
+        expect(languages("Movie 1080p Tamil Eng Subs") == [.tamil], "English subtitles aren't English sound")
+        expect(languages("The English Patient 1080p").contains(.english) && languages("Movie 1080p").isEmpty, "no language named, none shown")
+    }
+
     /// The downloads Live Activity: batch totals, the title it names, phases, and the time range
     /// that lets the ring move by itself.
     private static func checkDownloadActivity() {

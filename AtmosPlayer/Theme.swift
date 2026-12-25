@@ -1,14 +1,27 @@
 import SwiftUI
 import UIKit
 
-/// App-wide look, taken from the icon: violet → indigo → cyan on near-black.
+/// App-wide look, taken from the icon: its red on near-black, with white for buttons.
 enum Brand {
     /// Switches, selections, links.
-    static let accent = Color(red: 0.42, green: 0.40, blue: 1.0)
-    static let violet = Color(red: 0.78, green: 0.42, blue: 1.0)
-    static let cyan = Color(red: 0.18, green: 0.88, blue: 1.0)
-    /// The icon's sweep, for progress bars and highlights.
-    static let gradient = LinearGradient(colors: [violet, accent, cyan], startPoint: .leading, endPoint: .trailing)
+    static let accent = Color(red: 1.0, green: 0.30, blue: 0.26)
+}
+
+/// The one main button of a page: white with black text, like Play.
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 20)
+            .frame(minHeight: 44)
+            .background(.white, in: Capsule())
+            .foregroundStyle(.black)
+            .tint(.black)
+            .opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.75 : 1)
+            .contentShape(Capsule())
+    }
 }
 
 /// Switches in the brand colour. The app's tint is white (Apple TV style buttons), which made
@@ -117,12 +130,14 @@ enum Device {
 /// row across the whole screen. The list still scrolls from anywhere.
 private struct ReadableWidth: ViewModifier {
     let width: CGFloat
+    @State private var available: CGFloat = 0
 
     func body(content: Content) -> some View {
         if Device.isPad {
+            // Margins inside the list, not a narrower list: the empty sides scroll too.
             content
-                .frame(maxWidth: width)
-                .frame(maxWidth: .infinity)
+                .contentMargins(.horizontal, max((available - width) / 2, 16), for: .scrollContent)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
                 .background(Color.black.ignoresSafeArea())
         } else {
             content

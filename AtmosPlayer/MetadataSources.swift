@@ -368,7 +368,8 @@ enum MetaResolver {
         let latest = await MetaCache.entry(key)
         var extras = latest?.extras ?? saved?.extras ?? MetaExtras()
         extras.provenance.merge(provenance) { old, _ in old }
-        MetaCache.store(key, .init(meta: richer, extras: extras, enriched: true, savedAt: saved?.savedAt ?? Date()))
+        MetaCache.store(key, .init(meta: richer, extras: extras, enriched: true, savedAt: saved?.savedAt ?? Date(),
+                                   addonVideoIds: saved?.addonVideoIds ?? meta.videos.map(\.id)))
         return richer
     }
 
@@ -393,7 +394,8 @@ enum MetaResolver {
         let (found, provenance) = answer
         var extras = saved?.extras ?? MetaExtras()
         extras.provenance = provenance
-        MetaCache.store(key, .init(meta: found, extras: extras, enriched: false, savedAt: Date()))
+        MetaCache.store(key, .init(meta: found, extras: extras, enriched: false, savedAt: Date(),
+                                   addonVideoIds: found.videos.map(\.id)))
         loadExtras(ref)
         return found
     }
@@ -493,7 +495,8 @@ enum MetaResolver {
 
     /// A title's episode ids from its saved details (addon metas included), if it was opened before.
     static func savedVideoIds(type: String, id: String) async -> [String]? {
-        let ids = await MetaCache.entry(key(MetaRef(id: id, type: type, name: "", poster: nil)))?.meta.videos.map(\.id)
+        let entry = await MetaCache.entry(key(MetaRef(id: id, type: type, name: "", poster: nil)))
+        let ids = entry?.addonVideoIds ?? entry?.meta.videos.map(\.id)
         return ids?.isEmpty == false ? ids : nil
     }
 

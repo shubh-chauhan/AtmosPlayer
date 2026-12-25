@@ -373,6 +373,7 @@ final class HomeFeed: ObservableObject {
 
     /// Loads everything at once and swaps it in together, so rows never jump around.
     func load(force: Bool = false) async {
+        if force { CatalogCache.staleBefore = Date() }
         if !force, let lastLoad, Date().timeIntervalSince(lastLoad) < 30 * 60, !isEmpty { return }
         guard !loading else { return }
         loading = true

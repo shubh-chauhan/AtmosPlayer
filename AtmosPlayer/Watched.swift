@@ -8,16 +8,20 @@ import Compression
 /// Bit i (least significant bit first) is the i-th video of the title's video list, and the
 /// anchor lets the list grow (new episodes) without the bits shifting.
 enum WatchedBitfield {
-    static func decode(_ field: String, videoIds: [String]) -> Set<String> {
+    /// Nil when the field can't be read with this episode list (its anchor isn't in it): that is
+    /// not the same as "nothing watched", and must never be written back as such.
+    static func decode(_ field: String, videoIds: [String]) -> Set<String>? {
         // Video ids contain ":", so split from the right.
-        guard let lastColon = field.lastIndex(of: ":") else { return [] }
+        guard let lastColon = field.lastIndex(of: ":") else { return nil }
         let packed = String(field[field.index(after: lastColon)...])
         let head = field[..<lastColon]
         guard let secondColon = head.lastIndex(of: ":"),
-              let anchorLength = Int(head[head.index(after: secondColon)...]) else { return [] }
+              let anchorLength = Int(head[head.index(after: secondColon)...]) else { return nil }
         let anchor = String(head[..<secondColon])
+        // What Stremio writes when every mark was taken off.
+        if anchor == "undefined" { return [] }
         guard let compressed = Data(base64Encoded: packed), let bytes = inflate(compressed),
-              let anchorIndex = videoIds.firstIndex(of: anchor) else { return [] }
+              let anchorIndex = videoIds.firstIndex(of: anchor) else { return nil }
         let offset = anchorLength - anchorIndex - 1
         let bitCount = bytes.count * 8
         var watched = Set<String>()
@@ -91,6 +95,9 @@ final class WatchedStore: ObservableObject {
         var remoteChanged: Date = .distantPast
         /// What Trakt has as watched, kept so a newer Stremio copy can't drop it.
         var trakt: Set<String>?
+
+        /// Something of this title was watched, here or (not read yet) in Stremio.
+        var seen: Bool { !videos.isEmpty || (remoteField.map { !$0.hasPrefix("undefined:") } ?? false) }
     }
 
     @Published private(set) var records: [String: Record] = [:]
@@ -138,16 +145,37 @@ final class WatchedStore: ObservableObject {
         set([ref.videoId], watched: true, metaId: ref.metaId, type: ref.type, videoIds: nil, byHand: false)
     }
 
-    /// From a Trakt sync: what Trakt has as watched for a title is added here (never removed,
-    /// and Stremio isn't written to; a later Stremio copy keeps these marks).
+    /// From a Trakt sync: what Trakt has as watched for a title is added here, and what it had
+    /// last time and no longer has is taken off. Marks Trakt never had stay. (Stremio isn't
+    /// written to; a later Stremio copy keeps these marks.)
     func adoptTrakt(metaId: String, ids: Set<String>) {
         var record = records[metaId] ?? Record()
         guard record.trakt != ids || !ids.isSubset(of: record.videos) else { return }
+        record.videos.subtract((record.trakt ?? []).subtracting(ids))
         record.trakt = ids
         record.videos.formUnion(ids)
         records[metaId] = record
         save()
     }
+
+    /// Titles Trakt had marks for and no longer lists at all. `series` picks the kind that was read.
+    func dropFromTrakt(notIn listed: Set<String>, series: Bool) {
+        for (metaId, record) in records {
+            guard let had = record.trakt, !had.isEmpty, !listed.contains(metaId), had.contains(metaId) != series else { continue }
+            adoptTrakt(metaId: metaId, ids: [])
+        }
+    }
+
+    /// Many changes, one save.
+    func batch(_ work: () -> Void) {
+        batching = true
+        work()
+        batching = false
+        if unsaved { save() }
+    }
+
+    private var batching = false
+    private var unsaved = false
 
     /// From a Stremio sync. Movies apply at once; a series' field waits for its episode list.
     func adoptRemote(metaId: String, type: String, field: String?, movieWatched: Bool, modified: Date) {
@@ -171,10 +199,11 @@ final class WatchedStore: ObservableObject {
     /// Called when a title page knows the episode list: applies a newer Stremio copy.
     func reconcile(metaId: String, videoIds: [String]) {
         guard var record = records[metaId], let field = record.remoteField,
-              record.remoteChanged > record.changed else { return }
+              record.remoteChanged > record.changed,
+              let theirs = WatchedBitfield.decode(field, videoIds: videoIds) else { return }
         // Marks for episodes this list doesn't have (added from TMDB or TVmaze) can't be in
         // Stremio's copy, so they're kept rather than wiped.
-        record.videos = WatchedBitfield.decode(field, videoIds: videoIds).union(record.trakt ?? [])
+        record.videos = theirs.union(record.trakt ?? [])
             .union(record.videos.subtracting(videoIds))
         record.changed = record.remoteChanged
         records[metaId] = record
@@ -187,6 +216,8 @@ final class WatchedStore: ObservableObject {
     }
 
     private func save() {
+        unsaved = batching
+        guard !batching else { return }
         DiskStore.save(records, key)
     }
 }

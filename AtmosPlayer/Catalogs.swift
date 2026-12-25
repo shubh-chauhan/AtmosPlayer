@@ -79,7 +79,8 @@ enum CatalogSource: Codable, Hashable {
     func load(after count: Int = 0, addons: [InstalledAddon] = []) async -> [MetaPreview] {
         // Cinemeta's own answers go through the HTTP cache and HomeDiskCache instead.
         if count == 0, !isCinemeta,
-           let saved = CatalogCache.load(cacheKey), Date().timeIntervalSince(saved.savedAt) < ttl {
+           let saved = CatalogCache.load(cacheKey), Date().timeIntervalSince(saved.savedAt) < ttl,
+           saved.savedAt > CatalogCache.staleBefore {
             return saved.items
         }
         let items: [MetaPreview]
@@ -130,6 +131,9 @@ enum CatalogCache {
         let items: [MetaPreview]
         let savedAt: Date
     }
+
+    /// Pages saved before this are fetched again (pull to refresh, another region).
+    @MainActor static var staleBefore = Date.distantPast
 
     private static let folder: URL = {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -189,6 +193,8 @@ enum TMDBCatalog {
         let vote_count: Int?
         let popularity: Double?
         let original_language: String?
+        /// In a person's credits: what they did.
+        let job: String?
     }
 
     /// One page of a TMDB list as MetaPreviews under IMDb ids. Titles TMDB has no IMDb id
@@ -211,6 +217,49 @@ enum TMDBCatalog {
             guard media == "movie" || media == "tv" else { return nil }   // trending/all also lists people
             return (item, IDMap.TMDBRef(kind: media == "tv" ? .tv : .movie, id: item.id))
         }
+        return await titled(list)
+    }
+
+    private struct Credits: Decodable {
+        let cast: [LossyElement<Item>]?
+        let crew: [LossyElement<Item>]?
+    }
+
+    private struct PeoplePage: Decodable {
+        struct Person: Decodable { let id: Int; let name: String? }
+        let results: [LossyElement<Person>]
+    }
+
+    /// Everything a person acted in, directed or wrote, best known first. By TMDB's own id when
+    /// known, else the person TMDB finds under exactly that name. Nil when TMDB has no answer.
+    @MainActor
+    static func filmography(name: String, id known: Int?) async -> [MetaPreview]? {
+        var id = known
+        if id == nil, let data = await TMDB.get("/search/person", [URLQueryItem(name: "query", value: name)]),
+           let page = try? JSONDecoder().decode(PeoplePage.self, from: data) {
+            id = page.results.compactMap(\.value).first { $0.name?.caseInsensitiveCompare(name) == .orderedSame }?.id
+        }
+        guard let id, let data = await TMDB.get("/person/\(id)/combined_credits", [URLQueryItem(name: "language", value: TMDB.language)]),
+              let credits = try? JSONDecoder().decode(Credits.self, from: data) else { return nil }
+        let jobs: Set<String> = ["Director", "Writer", "Screenplay", "Creator", "Story"]
+        let crew = (credits.crew ?? []).compactMap(\.value).filter { jobs.contains($0.job ?? "") }
+        // Talk shows and news list everyone who ever visited.
+        let guestShows: Set<Int> = [10767, 10763]
+        var seen = Set<IDMap.TMDBRef>()
+        let list = ((credits.cast ?? []).compactMap(\.value) + crew).compactMap { item -> (Item, IDMap.TMDBRef)? in
+            guard let media = item.media_type, media == "movie" || media == "tv",
+                  guestShows.isDisjoint(with: item.genre_ids ?? []) else { return nil }
+            let ref = IDMap.TMDBRef(kind: media == "tv" ? .tv : .movie, id: item.id)
+            return seen.insert(ref).inserted ? (item, ref) : nil
+        }
+        // Each one new to this app takes a request for its IMDb id, so the best known 60.
+        let best = list.sorted { ($0.0.vote_count ?? 0) > ($1.0.vote_count ?? 0) }.prefix(60)
+        return await titled(Array(best)).map(\.preview)
+    }
+
+    /// TMDB's items under their IMDb ids, those without one or without a poster left out.
+    @MainActor
+    private static func titled(_ list: [(Item, IDMap.TMDBRef)]) async -> [Candidate] {
         let imdb = await imdbIds(list.map(\.1))
         return list.compactMap { item, ref -> Candidate? in
             guard let id = imdb[ref], let name = item.title ?? item.name, item.poster_path != nil else { return nil }

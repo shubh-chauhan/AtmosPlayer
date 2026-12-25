@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Security
+import UIKit
 
 /// Your Stremio account: sign in once and the app uses the same addons, library and
 /// Continue Watching as the Stremio apps, and sends your progress back to Stremio.
@@ -45,14 +46,32 @@ final class StremioAccount: ObservableObject {
         let user = dict["user"] as? [String: Any]
         let shown = (user?["email"] as? String) ?? email
         self.email = shown
+        // Changes kept when a session expired are sent only for the account they were made with.
+        if let owner = UserDefaults.standard.string(forKey: pendingOwnerKey), owner.lowercased() != shown.lowercased() {
+            PendingWrites.shared.drop(stremio: true)
+        }
+        UserDefaults.standard.removeObject(forKey: pendingOwnerKey)
         UserDefaults.standard.set(shown, forKey: emailKey)
         // A new sign-in brings the account's Continue Watching, whatever was cleared here before.
         UserDefaults.standard.removeObject(forKey: "watch.clearedAt")
     }
 
-    func signOut() {
-        if let key = authKey {
+    private let pendingOwnerKey = "stremio.pendingOwner"
+
+    func signOut() { signOut(expired: false) }
+
+    /// `expired`: Stremio ended the session, not you. Changes still waiting are then kept for the
+    /// next sign-in to the same account.
+    private func signOut(expired: Bool) {
+        if let key = authKey, !expired {
             Task { _ = try? await StremioAPI.call("logout", ["type": "Logout", "authKey": key]) }
+        }
+        if expired {
+            UserDefaults.standard.set(email, forKey: pendingOwnerKey)
+        } else {
+            // Changes still waiting to be sent belong to this account, not the next one.
+            PendingWrites.shared.drop(stremio: true)
+            UserDefaults.standard.removeObject(forKey: AddonStore.orderKey)
         }
         authKey = nil
         Keychain.delete("stremio.authKey")
@@ -61,8 +80,6 @@ final class StremioAccount: ObservableObject {
         lastSync = nil
         UserDefaults.standard.removeObject(forKey: emailKey)
         DiskStore.remove(libraryKey)
-        // Changes still waiting to be sent belong to this account, not the next one.
-        _ = PendingWrites.shared.take(stremio: true)
         // The addons stay installed and now count as added here.
         UserDefaults.standard.removeObject(forKey: "addons.fromAccount")
     }
@@ -106,16 +123,18 @@ final class StremioAccount: ObservableObject {
             DiskStore.save(saved, libraryKey)
             watch.mergeFromStremio(items.map(\.watchSnapshot), dropsCleared: pushProgressEnabled)
             // Watched movies and episodes (the ✓ marks).
-            for item in items where item.type == "movie" || item.type == "series" {
-                WatchedStore.shared.adoptRemote(metaId: item.id, type: item.type, field: item.watchedField,
-                                                movieWatched: item.movieWatched, modified: item.modified)
+            WatchedStore.shared.batch {
+                for item in items where item.type == "movie" || item.type == "series" {
+                    WatchedStore.shared.adoptRemote(metaId: item.id, type: item.type, field: item.watchedField,
+                                                    movieWatched: item.movieWatched, modified: item.modified)
+                }
             }
 
             lastSync = Date()
             lastError = nil
         } catch StremioAPI.Failure.sessionExpired {
+            signOut(expired: true)
             lastError = "Your Stremio session expired. Sign in again."
-            signOut()
         } catch {
             lastError = error.localizedDescription
         }
@@ -123,34 +142,19 @@ final class StremioAccount: ObservableObject {
 
     // MARK: Push to Stremio
 
-    /// Sends the writes saved while Stremio couldn't be reached.
+    /// Sends the writes still waiting: made offline, or cut short when the app was closed.
     func sendPending() async {
         guard authKey != nil else { return }
-        for op in PendingWrites.shared.take(stremio: true) {
-            switch op {
-            case let .stremioProgress(ref, position, duration, at):
-                await pushProgress(ref, position: position, duration: duration, at: at)
-            case let .stremioWatched(metaId, type, watched, videoIds):
-                await pushWatched(metaId: metaId, type: type, watched: Set(watched), videoIds: videoIds)
-            case let .stremioClear(ref):
-                await clearProgress(ref)
-            default:
-                break
-            }
-        }
-    }
-
-    /// A write that failed for a reason that can pass (no signal, server error) is kept to retry.
-    private func failed(_ op: PendingWrites.Op, _ error: Error, _ what: String) {
-        LogStore.shared.append("Stremio \(what) failed: \(error.localizedDescription)")
-        if PendingWrites.isTemporary(error) { PendingWrites.shared.add(op) }
+        for op in PendingWrites.shared.ops where op.isStremio { await send(op) }
     }
 
     /// Account writes run one after another, so two changes to the same library item
     /// (progress and a ✓, say) can't overwrite each other.
     private var writeChain: Task<Void, Never>?
 
+    /// Each gets background time: the last one is usually made as you leave the app.
     private func serialized(_ work: @escaping @MainActor () async -> Void) async {
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Stremio sync")
         let previous = writeChain
         let task = Task { @MainActor in
             await previous?.value
@@ -158,142 +162,186 @@ final class StremioAccount: ObservableObject {
         }
         writeChain = task
         await task.value
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
     }
 
-    /// Sends a title's watched movies / episodes to Stremio (what its "Mark as watched" does).
-    /// `videoIds` is the series' episode list in the addon's order; from the saved details, else
-    /// Cinemeta, if nil. With `change`, only that change is applied to Stremio's current marks, so
-    /// marks made in other Stremio apps (not yet seen here) are kept.
-    func pushWatched(metaId: String, type: String, watched: Set<String>, videoIds: [String]?,
-                     change: (ids: [String], on: Bool)? = nil) async {
-        guard let key = authKey else { return }
-        let op = PendingWrites.Op.stremioWatched(metaId: metaId, type: type, watched: Array(watched), videoIds: videoIds)
+    /// Sends one saved write. It leaves the waiting list only when Stremio has it, or when
+    /// trying again can't help.
+    private func send(_ op: PendingWrites.Op) async {
         await serialized {
+            // Gone: a newer write took its place, or it was sent already.
+            guard let key = self.authKey, PendingWrites.shared.ops.contains(op) else { return }
             do {
-                let existing = try await StremioAPI.call("datastoreGet",
-                                                         ["authKey": key, "collection": "libraryItem", "ids": [metaId], "all": false])
-                var item = (existing as? [Any])?.first as? [String: Any]
-                var ids = videoIds
-                if type == "series", ids == nil {
-                    // Addon titles (anime) aren't on Cinemeta; their page's saved details list them.
-                    ids = await MetaResolver.savedVideoIds(type: type, id: metaId)
+                switch op {
+                case let .stremioProgress(ref, position, duration, at, next):
+                    try await self.writeProgress(ref, position: position, duration: duration, at: at, next: next, key: key)
+                case let .stremioWatched(metaId, type, watched, videoIds, on, off):
+                    try await self.writeWatched(metaId: metaId, type: type, watched: Set(watched), videoIds: videoIds,
+                                                on: Set(on ?? watched), off: Set(off ?? []), key: key)
+                case let .stremioClear(ref, at):
+                    try await self.writeClear(ref, at: at, key: key)
+                default:
+                    break
                 }
-                if item == nil || (type == "series" && ids == nil) {
-                    let meta = await Cinemeta.meta(type: type, id: metaId)
-                    if ids == nil { ids = meta?.videos.map(\.id) }
-                    if item == nil {
-                        let now = StremioAPI.timestamp(Date())
-                        item = [
-                            "_id": metaId, "name": meta?.name ?? "", "type": type, "poster": meta?.poster ?? "",
-                            "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
-                            "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
-                        ]
-                    }
-                }
-                guard var item else { return }
-                var state = (item["state"] as? [String: Any]) ?? [
-                    "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
-                    "watched": "", "noNotif": false, "timeOffset": 0, "duration": 0,
-                ]
-                if type == "series" {
-                    guard let ids else {
-                        // No episode list yet: kept and sent again on a later sync.
-                        PendingWrites.shared.add(op)
-                        return
-                    }
-                    var marks = watched
-                    if let change, let theirs = state["watched"] as? String, !theirs.isEmpty {
-                        let remote = WatchedBitfield.decode(theirs, videoIds: ids).union(watched)
-                        marks = change.on ? remote : remote.subtracting(change.ids)
-                    }
-                    guard let field = WatchedBitfield.encode(marks, videoIds: ids) else { return }
-                    state["watched"] = field
-                } else {
-                    let on = watched.contains(metaId)
-                    state["flaggedWatched"] = on ? 1 : 0
-                    let times = (state["timesWatched"] as? NSNumber)?.intValue ?? 0
-                    state["timesWatched"] = on ? max(times, 1) : 0
-                    if on { state["timeOffset"] = 0 }
-                }
-                item["state"] = state
-                item["_mtime"] = StremioAPI.timestamp(Date())
-                _ = try await StremioAPI.call("datastorePut",
-                                              ["authKey": key, "collection": "libraryItem", "changes": [item]])
-                PendingWrites.shared.resolve(op.key)
+                PendingWrites.shared.resolve(op)
+            } catch StremioAPI.Failure.sessionExpired {
+                // Kept: the next sync asks you to sign in again, then it is sent.
+                LogStore.shared.append("Stremio write waits: the session expired")
             } catch {
-                self.failed(op, error, "watched sync")
+                LogStore.shared.append("Stremio write failed: \(error.localizedDescription)")
+                if !PendingWrites.isTemporary(error) { PendingWrites.shared.resolve(op) }
             }
         }
     }
 
+    private func item(_ id: String, key: String) async throws -> [String: Any]? {
+        let found = try await StremioAPI.call("datastoreGet",
+                                              ["authKey": key, "collection": "libraryItem", "ids": [id], "all": false])
+        return (found as? [Any])?.first as? [String: Any]
+    }
+
+    private func put(_ item: [String: Any], key: String) async throws {
+        _ = try await StremioAPI.call("datastorePut", ["authKey": key, "collection": "libraryItem", "changes": [item]])
+    }
+
+    /// Sends a title's changed ✓ marks to Stremio (what its "Mark as watched" does). Only the
+    /// change is applied to Stremio's current marks, so marks made in other Stremio apps stay.
+    func pushWatched(metaId: String, type: String, watched: Set<String>, videoIds: [String]?,
+                     change: (ids: [String], on: Bool)) async {
+        guard authKey != nil else { return }
+        await send(PendingWrites.shared.add(.stremioWatched(metaId: metaId, type: type, watched: Array(watched),
+                                                            videoIds: videoIds, on: change.on ? change.ids : [],
+                                                            off: change.on ? [] : change.ids)))
+    }
+
+    private func writeWatched(metaId: String, type: String, watched: Set<String>, videoIds: [String]?,
+                              on: Set<String>, off: Set<String>, key: String) async throws {
+        var item = try await item(metaId, key: key)
+        let theirs = ((item?["state"] as? [String: Any])?["watched"] as? String) ?? ""
+        // The episode list Stremio's field is counted along, with the marks it reads as: the
+        // addon's own list (from the page, else its saved details), else Cinemeta's.
+        var lists: [[String]] = []
+        if type == "series" {
+            if let videoIds, !videoIds.isEmpty { lists.append(videoIds) }
+            if let saved = await MetaResolver.savedVideoIds(type: type, id: metaId) { lists.append(saved) }
+        }
+        func readable() -> (ids: [String], marks: Set<String>)? {
+            for list in lists {
+                if theirs.isEmpty { return (list, []) }
+                if let marks = WatchedBitfield.decode(theirs, videoIds: list) { return (list, marks) }
+            }
+            return nil
+        }
+        var read = readable()
+        if item == nil || (type == "series" && read == nil) {
+            let meta = await Cinemeta.meta(type: type, id: metaId)
+            if let ids = meta?.videos.map(\.id), !ids.isEmpty {
+                lists.append(ids)
+                read = read ?? readable()
+            }
+            if item == nil {
+                let now = StremioAPI.timestamp(Date())
+                item = [
+                    "_id": metaId, "name": meta?.name ?? "", "type": type, "poster": meta?.poster ?? "",
+                    "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
+                    "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
+                ]
+            }
+        }
+        guard var item else { return }
+        var state = (item["state"] as? [String: Any]) ?? [
+            "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
+            "watched": "", "noNotif": false, "timeOffset": 0, "duration": 0,
+        ]
+        if type == "series" {
+            // No episode list yet: kept, and sent again on a later sync.
+            if lists.isEmpty { throw URLError(.resourceUnavailable) }
+            guard let read else {
+                // Writing now would wipe marks this app can't read. The ✓ stays on this device.
+                LogStore.shared.append("Stremio's marks for \(metaId) can't be read with this episode list; left alone")
+                return
+            }
+            // Nothing marked there yet: everything marked here goes along.
+            let marks = (theirs.isEmpty ? watched : read.marks).union(on).subtracting(off)
+            guard let field = WatchedBitfield.encode(marks, videoIds: read.ids) else { return }
+            state["watched"] = field
+        } else {
+            let seen = watched.contains(metaId)
+            state["flaggedWatched"] = seen ? 1 : 0
+            let times = (state["timesWatched"] as? NSNumber)?.intValue ?? 0
+            state["timesWatched"] = seen ? max(times, 1) : 0
+            if seen { state["timeOffset"] = 0 }
+        }
+        item["state"] = state
+        item["_mtime"] = StremioAPI.timestamp(Date())
+        try await put(item, key: key)
+    }
+
     /// Takes a title off Stremio's Continue Watching (what Stremio's own "dismiss" does).
     func clearProgress(_ ref: VideoRef) async {
-        guard let key = authKey else { return }
-        let op = PendingWrites.Op.stremioClear(ref: ref)
-        await serialized { do {
-            let existing = try await StremioAPI.call("datastoreGet",
-                                                     ["authKey": key, "collection": "libraryItem", "ids": [ref.metaId], "all": false])
-            guard var item = (existing as? [Any])?.first as? [String: Any],
-                  var state = item["state"] as? [String: Any] else { return }
-            state["timeOffset"] = 0
-            item["state"] = state
-            item["_mtime"] = StremioAPI.timestamp(Date())
-            _ = try await StremioAPI.call("datastorePut",
-                                          ["authKey": key, "collection": "libraryItem", "changes": [item]])
-            PendingWrites.shared.resolve(op.key)
-        } catch {
-            self.failed(op, error, "dismiss")
-        } }
+        guard authKey != nil else { return }
+        await send(PendingWrites.shared.add(.stremioClear(ref: ref, at: Date())))
+    }
+
+    private func writeClear(_ ref: VideoRef, at: Date?, key: String) async throws {
+        guard var item = try await item(ref.metaId, key: key),
+              var state = item["state"] as? [String: Any] else { return }
+        // Dismissed offline, then watched again somewhere else: that wins.
+        if let at, let theirs = StremioAPI.date(state["lastWatched"]), theirs > at { return }
+        state["timeOffset"] = 0
+        item["state"] = state
+        item["_mtime"] = StremioAPI.timestamp(Date())
+        try await put(item, key: key)
     }
 
     /// Called when the player closes, so Stremio's Continue Watching matches where you stopped.
-    func pushProgress(_ ref: VideoRef, position: Double, duration: Double, at: Date = Date()) async {
-        guard pushProgressEnabled, let key = authKey, position.isFinite, duration.isFinite, position >= 30 else { return }
-        let finished = duration > 0 && position > duration - max(120, duration * 0.05)
-        let op = PendingWrites.Op.stremioProgress(ref: ref, position: position, duration: duration, at: at)
-        await serialized { do {
-            let now = StremioAPI.timestamp(at)
-            // Start from the latest copy on the server so nothing else in the item is lost.
-            let existing = try await StremioAPI.call("datastoreGet",
-                                                     ["authKey": key, "collection": "libraryItem", "ids": [ref.metaId], "all": false])
-            var item = ((existing as? [Any])?.first as? [String: Any]) ?? [
-                "_id": ref.metaId, "name": ref.name, "type": ref.type, "poster": ref.poster ?? "",
-                "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
-                "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
-            ]
-            // Stremio's player does the same: a title taken off the library still shows in Continue Watching.
-            if (item["removed"] as? Bool) == true { item["temp"] = true }
-            var state = (item["state"] as? [String: Any]) ?? [
-                "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
-                "watched": "", "noNotif": false,
-            ]
-            // A write saved while offline never replaces something watched later elsewhere.
-            if let theirs = StremioAPI.date(state["lastWatched"]), theirs > at {
-                PendingWrites.shared.resolve(op.key)
-                return
+    /// `next` is the episode after a finished one: Stremio then keeps the show, on that episode.
+    func pushProgress(_ ref: VideoRef, position: Double, duration: Double, next: VideoRef? = nil, at: Date = Date()) async {
+        guard pushProgressEnabled, authKey != nil, position.isFinite, duration.isFinite, position >= 30 else { return }
+        await send(PendingWrites.shared.add(.stremioProgress(ref: ref, position: position, duration: duration, at: at, next: next)))
+    }
+
+    private func writeProgress(_ ref: VideoRef, position: Double, duration: Double, at: Date, next: VideoRef?,
+                               key: String) async throws {
+        let now = StremioAPI.timestamp(at)
+        // Start from the latest copy on the server so nothing else in the item is lost.
+        var item = try await item(ref.metaId, key: key) ?? [
+            "_id": ref.metaId, "name": ref.name, "type": ref.type, "poster": ref.poster ?? "",
+            "posterShape": "poster", "removed": true, "temp": true, "_ctime": now,
+            "behaviorHints": ["defaultVideoId": NSNull(), "featuredVideoId": NSNull(), "hasScheduledVideos": false],
+        ]
+        // Stremio's player does the same: a title taken off the library still shows in Continue Watching.
+        if (item["removed"] as? Bool) == true { item["temp"] = true }
+        var state = (item["state"] as? [String: Any]) ?? [
+            "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
+            "watched": "", "noNotif": false,
+        ]
+        // A write saved while offline never replaces something watched later elsewhere, and one
+        // that did arrive before the app was closed isn't counted twice (times are kept to the ms).
+        if let theirs = StremioAPI.date(state["lastWatched"]), theirs.timeIntervalSince(at) > -0.002 { return }
+        let previousOffset = (state["timeOffset"] as? NSNumber)?.doubleValue ?? 0
+        let watchedMore = max(0, position * 1000 - previousOffset)
+        state["lastWatched"] = now
+        state["video_id"] = ref.videoId
+        state["duration"] = Int(duration * 1000)
+        state["timeWatched"] = ((state["timeWatched"] as? NSNumber)?.intValue ?? 0) + Int(watchedMore)
+        state["overallTimeWatched"] = ((state["overallTimeWatched"] as? NSNumber)?.intValue ?? 0) + Int(watchedMore)
+        if PlaybackEnd.reached(position, of: duration) {
+            state["timeOffset"] = 0
+            state["timesWatched"] = ((state["timesWatched"] as? NSNumber)?.intValue ?? 0) + 1
+            if ref.type == "movie" { state["flaggedWatched"] = 1 }
+            if let next {
+                // As Stremio's own player does: the next episode, "started" by a millisecond,
+                // so the show stays in Continue Watching on every device.
+                state["video_id"] = next.videoId
+                state["timeOffset"] = 1
             }
-            let previousOffset = (state["timeOffset"] as? NSNumber)?.doubleValue ?? 0
-            let watchedMore = max(0, position * 1000 - previousOffset)
-            state["lastWatched"] = now
-            state["video_id"] = ref.videoId
-            state["duration"] = Int(duration * 1000)
-            state["timeWatched"] = ((state["timeWatched"] as? NSNumber)?.intValue ?? 0) + Int(watchedMore)
-            state["overallTimeWatched"] = ((state["overallTimeWatched"] as? NSNumber)?.intValue ?? 0) + Int(watchedMore)
-            if finished {
-                state["timeOffset"] = 0
-                state["timesWatched"] = ((state["timesWatched"] as? NSNumber)?.intValue ?? 0) + 1
-                if ref.type == "movie" { state["flaggedWatched"] = 1 }
-            } else {
-                state["timeOffset"] = Int(position * 1000)
-            }
-            item["state"] = state
-            item["_mtime"] = now
-            _ = try await StremioAPI.call("datastorePut",
-                                          ["authKey": key, "collection": "libraryItem", "changes": [item]])
-            PendingWrites.shared.resolve(op.key)
-        } catch {
-            self.failed(op, error, "progress sync")
-        } }
+        } else {
+            state["timeOffset"] = Int(position * 1000)
+        }
+        item["state"] = state
+        item["_mtime"] = now
+        try await put(item, key: key)
     }
 }
 
@@ -344,7 +392,7 @@ struct LibraryItem {
                           episodeLabel: Self.episodeLabel(video, metaId: id)),
             position: offset, duration: duration,
             updated: lastWatched ?? modified, modified: modified,
-            continueWatching: inContinueWatching)
+            continueWatching: inContinueWatching, lastWatched: lastWatched)
     }
 
     /// "tt123:2:5" → "S2E5"; "kitsu:1376:5" → "E5". Only what follows the title's own id is

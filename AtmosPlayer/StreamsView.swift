@@ -90,8 +90,10 @@ struct StreamsView: View {
                 .listRowBackground(Color.clear)
             }
 
-            if let saved = downloads.entry(forVideo: video.videoId) {
+            let copies = downloads.entries.filter { $0.video.videoId == video.videoId }
+            if !copies.isEmpty {
                 Section("On this \(Device.name)") {
+                    ForEach(copies) { saved in
                     DownloadRow(entry: saved) {
                         if let url = downloads.fileURL(saved) {
                             var item = DownloadPlayback.item(saved, url: url, queue: queue)
@@ -106,6 +108,7 @@ struct StreamsView: View {
                         }
                     }
                     .downloadActions(saved)
+                    }
                 }
             }
 
@@ -139,7 +142,7 @@ struct StreamsView: View {
                         }
                         ForEach(shown) { stream in
                             StreamRow(stream: stream, isLast: isLast(stream, addonId: result.id),
-                                      onDownload: DownloadStore.canDownload(stream.playableURL) ? { download(stream) } : nil) {
+                                      onDownload: DownloadStore.canDownload(stream.playableURL) ? { download(stream, from: result.id) } : nil) {
                                 play(stream, from: result.id)
                             }
                         }
@@ -203,10 +206,11 @@ struct StreamsView: View {
         return lastStream.matches(stream)
     }
 
-    private func download(_ stream: StremioStream) {
+    private func download(_ stream: StremioStream, from addonId: String) {
         guard let url = stream.playableURL else { return }
         downloads.start(video: video, url: url, headers: stream.requestHeaders,
-                        label: stream.name ?? stream.title)
+                        label: stream.name ?? stream.title,
+                        stream: SavedStream(stream, addonId: addonId, videoId: video.videoId))
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
@@ -281,7 +285,7 @@ struct StreamRow: View {
         .swipeActions(edge: .trailing) {
             if let onDownload {
                 Button("Download", systemImage: "arrow.down.circle") { onDownload() }
-                    .tint(Brand.accent)
+                    .tint(.blue)
             }
         }
     }

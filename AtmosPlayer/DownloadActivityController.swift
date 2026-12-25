@@ -8,7 +8,7 @@ import UIKit
 /// One activity covers the batch: every download that runs while it is up. It shows the running
 /// title, the batch's combined progress, and a tick when the last one finishes; then it goes away.
 @MainActor
-final class DownloadActivityController {
+final class DownloadActivityController: ObservableObject {
     static let shared = DownloadActivityController()
     /// Settings switch; on unless turned off.
     static let enabledKey = "downloads.liveActivity"
@@ -17,6 +17,10 @@ final class DownloadActivityController {
     static let doneLinger: TimeInterval = 3.5
     /// At most this often while bytes come in (phase and title changes go at once).
     static let minimumInterval: TimeInterval = 1.5
+
+    /// What the island shows, for the app's own copy of it (`InAppIsland`): iOS hides an app's
+    /// Live Activity while that app is on screen. Nil when nothing downloads.
+    @Published private(set) var shown: DownloadAttributes.ContentState?
 
     private var activity: Activity<DownloadAttributes>?
     private var cancellables: Set<AnyCancellable> = []
@@ -59,8 +63,8 @@ final class DownloadActivityController {
         started = true
         // Pick up an activity a previous run left; end any extra ones.
         let existing = Activity<DownloadAttributes>.activities
-        activity = existing.first
-        for extra in existing.dropFirst() {
+        activity = existing.first { $0.activityState == .active || $0.activityState == .stale }
+        for extra in existing where extra.id != activity?.id {
             Task { await extra.end(nil, dismissalPolicy: .immediate) }
         }
         DownloadStore.shared.$entries
@@ -92,7 +96,7 @@ final class DownloadActivityController {
         guard !demo else { return }
         // A paused download leaves the island; it comes back when it carries on.
         let entries = entries.filter { $0.paused != true }
-        guard Self.enabled, ActivityAuthorizationInfo().areActivitiesEnabled else {
+        guard Self.enabled else {
             endNow()
             return
         }
@@ -104,6 +108,8 @@ final class DownloadActivityController {
             batch.append(entry.id)
         }
         if batch != before { meter.reset() }
+        // Swiped away earlier: a download added since may show it again.
+        if !Set(batch).isSubset(of: before), activity?.activityState == .dismissed { activity = nil }
         let members = batch.compactMap { id in entries.first { $0.id == id } }
         guard !members.isEmpty else {
             endNow()
@@ -135,6 +141,7 @@ final class DownloadActivityController {
         }
         lastSent = state
         lastSentAt = now
+        shown = state
 
         if state.phase == .downloading {
             ending?.cancel()
@@ -144,6 +151,7 @@ final class DownloadActivityController {
         if let activity, activity.activityState == .active || activity.activityState == .stale {
             Task { await activity.update(content) }
         } else if state.phase == .downloading, activity?.activityState != .dismissed,
+                  ActivityAuthorizationInfo().areActivitiesEnabled,
                   UIApplication.shared.applicationState != .background {
             // Not one you swiped away, and not from the background (iOS refuses those).
             do {
@@ -169,6 +177,7 @@ final class DownloadActivityController {
             self.activity = nil
             self.batch = []
             self.lastSent = nil
+            self.shown = nil
             self.meter.reset()
             self.ending = nil
             // Gone from the island now; the Lock Screen keeps the result for two minutes.
@@ -182,14 +191,15 @@ final class DownloadActivityController {
         ending = nil
         batch = []
         lastSent = nil
+        if shown != nil { shown = nil }
         meter.reset()
-        let finishing = activity
         activity = nil
+        // Listed now, not inside the task: by the time that runs, a download started right after
+        // (replacing one, say) has its own activity, which must not be ended with the old ones.
+        let old = Activity<DownloadAttributes>.activities
+        guard !old.isEmpty else { return }
         Task {
-            await finishing?.end(nil, dismissalPolicy: .immediate)
-            for old in Activity<DownloadAttributes>.activities {
-                await old.end(nil, dismissalPolicy: .immediate)
-            }
+            for one in old { await one.end(nil, dismissalPolicy: .immediate) }
         }
     }
 

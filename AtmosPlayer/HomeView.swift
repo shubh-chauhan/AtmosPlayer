@@ -54,8 +54,7 @@ struct HomeView: View {
                         .buttonStyle(.bordered)
                         Spacer()
                         Button("Play") { playTypedURL() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Brand.accent)
+                            .buttonStyle(PrimaryButtonStyle())
                             .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if let message {

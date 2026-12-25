@@ -98,9 +98,10 @@ enum DownloadActivityLink {
 // MARK: - Look
 
 enum DownloadLook {
-    static let accent = Color(red: 0.42, green: 0.40, blue: 1.0)
-    static let violet = Color(red: 0.78, green: 0.42, blue: 1.0)
-    static let cyan = Color(red: 0.18, green: 0.88, blue: 1.0)
+    /// The icon's red.
+    static let accent = Color(red: 1.0, green: 0.30, blue: 0.26)
+    static let warm = Color(red: 1.0, green: 0.56, blue: 0.36)
+    static let deep = Color(red: 0.55, green: 0.08, blue: 0.10)
     static let done = Color(red: 0.2, green: 0.84, blue: 0.45)
     static let failed = Color.orange
     static let springy = Animation.spring(response: 0.5, dampingFraction: 0.72)
@@ -273,7 +274,7 @@ struct DownloadArtwork: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                LinearGradient(colors: [DownloadLook.violet, DownloadLook.accent, DownloadLook.cyan],
+                LinearGradient(colors: [DownloadLook.warm, DownloadLook.accent, DownloadLook.deep],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                     .opacity(0.55)
                 Image(systemName: "film.stack.fill")

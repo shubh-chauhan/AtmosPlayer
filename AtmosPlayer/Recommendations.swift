@@ -382,7 +382,7 @@ final class Recommender: ObservableObject {
         self.profile = profile
 
         // Already seen or under way: never recommended.
-        var exclude = Set(WatchedStore.shared.records.filter { !$0.value.videos.isEmpty }.keys)
+        var exclude = Set(WatchedStore.shared.records.filter(\.value.seen).keys)
         exclude.formUnion(watch.entries.map(\.ref.metaId))
 
         // Candidates.
@@ -503,7 +503,7 @@ final class Recommender: ObservableObject {
         async let recommended = Self.related(meta.id, "recommendations")
         async let similar = Self.related(meta.id, "similar")
         let pool = await recommended + similar
-        var exclude = Set(WatchedStore.shared.records.filter { !$0.value.videos.isEmpty }.keys)
+        var exclude = Set(WatchedStore.shared.records.filter(\.value.seen).keys)
         exclude.insert(meta.id)
         return RecommendationRanker.rank(pool, profile: profile, excluding: exclude, limit: 20)
     }

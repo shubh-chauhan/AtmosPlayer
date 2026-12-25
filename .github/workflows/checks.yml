@@ -5,7 +5,7 @@ name: Checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'improve/**']
   workflow_dispatch:
     inputs:
       screenshots:

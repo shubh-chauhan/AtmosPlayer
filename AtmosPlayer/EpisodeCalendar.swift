@@ -20,13 +20,13 @@ final class EpisodeCalendar: ObservableObject {
     private var lastKey = ""
     private var lastLoad = Date.distantPast
 
-    func load(series: [MetaRef]) async {
+    func load(series: [MetaRef], force: Bool = false) async {
         var seen = Set<String>()
         let follow = series.filter { $0.type == "series" && $0.id.hasPrefix("tt") && seen.insert($0.id).inserted }
         let key = follow.map(\.id).sorted().joined(separator: ",")
         // Same shows and loaded within the hour: nothing new to ask for.
         guard !follow.isEmpty else { fresh = []; upcoming = []; lastKey = ""; return }
-        guard key != lastKey || Date().timeIntervalSince(lastLoad) > 3600 else { return }
+        guard force || key != lastKey || Date().timeIntervalSince(lastLoad) > 3600 else { return }
 
         let byId = Dictionary(follow.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var metas: [StremioMeta] = []
@@ -44,6 +44,10 @@ final class EpisodeCalendar: ObservableObject {
         var newItems: [Item] = []
         var nextItems: [Item] = []
         for meta in metas {
+            // Episodes watched in other Stremio apps, without opening the title here first. (Only
+            // with the whole list: Stremio's marks are counted along it.)
+            let ids = meta.videos.map(\.id)
+            if ids.contains("\(meta.id):1:1") { WatchedStore.shared.reconcile(metaId: meta.id, videoIds: ids) }
             let base = byId[meta.id]
             let ref = MetaRef(id: meta.id, type: "series", name: meta.name,
                               poster: meta.poster ?? base?.poster,

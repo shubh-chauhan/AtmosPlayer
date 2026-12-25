@@ -128,8 +128,7 @@ struct HomeScreen: View {
                             Text("Check your connection and try again.")
                         } actions: {
                             Button("Try Again") { Task { await feed.load(force: true) } }
-                                .buttonStyle(.borderedProminent)
-                                .tint(Brand.accent)
+                                .buttonStyle(PrimaryButtonStyle())
                         }
                         .padding(.top, 80)
                     }
@@ -177,6 +176,7 @@ struct HomeScreen: View {
             .refreshable {
                 await account.sync(addons: addons, watch: watch)
                 await feed.load(force: true)
+                await calendar.load(series: followed, force: true)
             }
             .task {
                 // CI screenshots only: open a title page.
@@ -287,7 +287,7 @@ struct HomeScreen: View {
         guard startingId == nil else { return }
         startingId = video.videoId
         defer { startingId = nil }
-        let queue = await EpisodeQueue.queue(after: video, addons: addons)
+        let queue = await QuickPlay.queue(after: video, addons: addons)
         if var item = await QuickPlay.resolve(video: video, queue: queue, addons: addons) {
             item.startOver = startOver
             coordinator.play(item)
@@ -1144,8 +1144,7 @@ struct CatalogGridScreen: View {
                             exhausted = false
                             Task { await loadMore() }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Brand.accent)
+                        .buttonStyle(PrimaryButtonStyle())
                     }
                     .padding(.top, 60)
                 }

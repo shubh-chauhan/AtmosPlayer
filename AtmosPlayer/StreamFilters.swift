@@ -11,6 +11,7 @@ struct StreamTraits: Hashable {
     var audio: Set<StreamFilter> = []
     var codec: StreamFilter?
     var source: StreamFilter?
+    var languages: Set<StreamFilter> = []
     /// Size in GB, when the addon says it.
     var sizeGB: Double?
 
@@ -51,6 +52,14 @@ struct StreamTraits: Hashable {
         else if has("\(l)(hdtv|tvrip)\(r)") { source = .tv }
         else if has("\(l)(cam|hdcam|ts|telesync|hdts)\(r)") { source = .cam }
 
+        // Spoken languages. "Eng Subs" is not English sound.
+        let notSubs = "(?![ ._-]*(e?subs?|subtitles?)\(r))"
+        if has("\(l)(hindi|hin)\(r)\(notSubs)") || raw.contains("🇮🇳") { languages.insert(.hindi) }
+        if has("\(l)(english|eng)\(r)\(notSubs)") || raw.contains("🇬🇧") || raw.contains("🇺🇸") { languages.insert(.english) }
+        if has("\(l)(tamil|tam)\(r)\(notSubs)") { languages.insert(.tamil) }
+        if has("\(l)(telugu|tel)\(r)\(notSubs)") { languages.insert(.telugu) }
+        if has("\(l)(dual|multi)([ ._-]?audio)?\(r)\(notSubs)") || languages.count > 1 { languages.insert(.multiAudio) }
+
         let ns = text as NSString
         if let match = Self.sizePattern.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
            let value = Double(ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: ".")) {
@@ -61,7 +70,7 @@ struct StreamTraits: Hashable {
     private static let sizePattern = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*(gb|gib|mb|mib)\\b")
 
     var all: Set<StreamFilter> {
-        var set = picture.union(audio)
+        var set = picture.union(audio).union(languages)
         for one in [resolution, codec, source] { if let one { set.insert(one) } }
         return set
     }
@@ -77,6 +86,7 @@ struct StreamTraits: Hashable {
             out.append(audio)
         }
         if let source, source == .remux { out.append(source) }
+        for language in [StreamFilter.hindi, .tamil, .telugu, .multiAudio] where languages.contains(language) { out.append(language) }
         return out
     }
 
@@ -99,11 +109,12 @@ enum StreamFilter: String, CaseIterable, Identifiable, Hashable {
     case atmos, trueHD, dtsX, dts, ddPlus, ch71, ch51
     case hevc, av1, h264
     case remux, bluray, web, tv, cam
+    case hindi, english, tamil, telugu, multiAudio
 
     var id: String { rawValue }
 
     enum Group: String, CaseIterable {
-        case quality = "Quality", picture = "Picture", audio = "Audio", codec = "Codec", source = "Source"
+        case quality = "Quality", picture = "Picture", audio = "Audio", language = "Language", codec = "Codec", source = "Source"
     }
 
     var group: Group {
@@ -113,6 +124,7 @@ enum StreamFilter: String, CaseIterable, Identifiable, Hashable {
         case .atmos, .trueHD, .dtsX, .dts, .ddPlus, .ch71, .ch51: return .audio
         case .hevc, .av1, .h264: return .codec
         case .remux, .bluray, .web, .tv, .cam: return .source
+        case .hindi, .english, .tamil, .telugu, .multiAudio: return .language
         }
     }
 
@@ -142,6 +154,11 @@ enum StreamFilter: String, CaseIterable, Identifiable, Hashable {
         case .web: return "WEB"
         case .tv: return "TV"
         case .cam: return "CAM"
+        case .hindi: return "Hindi"
+        case .english: return "English"
+        case .tamil: return "Tamil"
+        case .telugu: return "Telugu"
+        case .multiAudio: return "Multi-audio"
         }
     }
 

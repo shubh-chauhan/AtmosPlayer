@@ -26,14 +26,16 @@ enum StreamResolver {
             var pick: StremioStream?
             if let group = item.bingeGroup {
                 pick = playable.first { $0.bingeGroup == group }
-            } else if addon.id == item.addonId {
-                pick = playable.first { $0.badges.contains("Atmos") } ?? playable.first
             }
             if let pick,
                let resolved = QuickPlay.item(video: next, queue: Array(item.queue.dropFirst()),
                                              stream: SavedStream(pick, addonId: addon.id, videoId: next.videoId)) {
                 return resolved
             }
+        }
+        // Nothing passes your filters: the best there is beats stopping the show.
+        if fallback == nil, let best = QuickPlay.pickBest(sources.indices.map { found[$0] ?? [] }, selected: []) {
+            fallback = (best.stream, sources[best.addon].id)
         }
         if let fallback {
             return QuickPlay.item(video: next, queue: Array(item.queue.dropFirst()),

@@ -20,10 +20,11 @@ enum TrailerPreviews {
         UserDefaults.standard.object(forKey: key) as? Bool ?? true
     }
 
-    /// Off in Low Power Mode, and in the CI screenshots (except the one that tests them).
-    static var allowed: Bool {
+    /// Off in Low Power Mode and Low Data Mode, and in the CI screenshots (except the one that tests them).
+    @MainActor static var allowed: Bool {
         // Honours Settings > Accessibility > Motion > Auto-Play Video Previews.
         !ProcessInfo.processInfo.isLowPowerModeEnabled && UIAccessibility.isVideoAutoplayEnabled
+            && !Connection.shared.lowData
             && (PreviewMode.screen == nil || diagnosing)
     }
 

@@ -66,7 +66,7 @@ struct MetaDetailView: View {
             _loading = State(initialValue: false)
             _orderedVideos = State(initialValue: ordered)
             _seasons = State(initialValue: Self.seasons(in: ordered))
-            _addonVideoIds = State(initialValue: entry.meta.videos.map(\.id))
+            _addonVideoIds = State(initialValue: entry.addonVideoIds ?? entry.meta.videos.map(\.id))
             _fresh = State(initialValue: entry.isFresh())
         }
     }
@@ -114,15 +114,28 @@ struct MetaDetailView: View {
     private func isWatched(_ id: String) -> Bool { watched.isWatched(id, metaId: ref.id) }
 
     /// The episode after the last one watched (skipping ones already ✓), or the first.
+    /// Nil when you've seen everything that is out.
     private var nextUp: StremioMeta.Video? {
         let regular = orderedVideos.filter { $0.season != 0 }
-        let list = regular.isEmpty ? orderedVideos : regular
-        guard let last = list.lastIndex(where: { isWatched($0.id) }) else { return list.first }
-        return list[(last + 1)...].first { !$0.upcoming && !isWatched($0.id) } ?? list.first
+        return EpisodeQueue.nextUp(in: regular.isEmpty ? orderedVideos : regular, watched: isWatched)
+    }
+
+    private static func coming(_ date: Date) -> String {
+        "Coming \(date.formatted(.dateTime.day().month(.abbreviated).year()))"
+    }
+
+    /// The episode the shelf opens on: the one to resume, else the next one up.
+    private var shelfTarget: String? {
+        if let latest = watch.entries.first(where: { $0.ref.metaId == ref.id }), episodes.contains(where: { $0.id == latest.ref.videoId }) {
+            return latest.ref.videoId
+        }
+        guard let next = nextUp else { return episodes.last { !$0.upcoming }?.id }
+        return episodes.contains { $0.id == next.id } ? next.id : nil
     }
 
     /// What the big button plays: the episode in Continue Watching, else the next one up.
-    private var primary: (video: StremioMeta.Video?, label: String, note: String?)? {
+    private typealias Primary = (video: StremioMeta.Video?, label: String, note: String?)
+    private var primary: Primary? {
         if isSeries {
             if let latest = watch.entries.first(where: { $0.ref.metaId == ref.id }),
                let video = orderedVideos.first(where: { $0.id == latest.ref.videoId }) {
@@ -131,13 +144,20 @@ struct MetaDetailView: View {
                     ? "\(video.code ?? "") · \(Self.minutesLeft(latest.duration - latest.position))" : nil
                 return (video, "\(verb) \(video.code ?? "")".trimmingCharacters(in: .whitespaces), note)
             }
-            guard let next = nextUp else { return nil }
+            guard let next = nextUp else {
+                guard let first = orderedVideos.first else { return nil }
+                let soon = orderedVideos.filter(\.upcoming).compactMap(\.releaseDate).min()
+                return (first, "Watch Again", soon.map { "All caught up · next episode \($0.formatted(date: .abbreviated, time: .omitted))" }
+                        ?? "All caught up")
+            }
+            if next.upcoming, let date = next.releaseDate { return (next, Self.coming(date), next.title) }
             return (next, "Play \(next.code ?? "")".trimmingCharacters(in: .whitespaces), next.title)
         }
         let position = watch.resumePosition(for: movieRef.videoId) ?? 0
         if position > 0, let entry = watch.entries.first(where: { $0.ref.videoId == movieRef.videoId }) {
             return (nil, "Resume", Self.minutesLeft(entry.duration - entry.position))
         }
+        if let date = meta?.releaseDate, date > Date() { return (nil, Self.coming(date), nil) }
         return (nil, "Play", nil)
     }
 
@@ -304,7 +324,9 @@ struct MetaDetailView: View {
     // MARK: Hero
 
     private func hero(height: CGFloat, side: CGFloat) -> some View {
-        GeometryReader { geo in
+        // Worked out here, not inside the reader, which runs again on every scroll frame.
+        let primary = primary
+        return GeometryReader { geo in
             let minY = geo.frame(in: .scrollView).minY
             let stretch = max(minY, 0)
             let lift = max(-minY, 0)
@@ -352,7 +374,7 @@ struct MetaDetailView: View {
                                    startPoint: .leading, endPoint: UnitPoint(x: 0.75, y: 0.5))
                 }
 
-                heroContent
+                heroContent(primary)
                     .opacity(1 - min(lift / (height * 0.55), 1))
                     .padding(.horizontal, wide ? side + 36 : 20)
                     .padding(.bottom, wide ? 30 : 18)
@@ -365,7 +387,7 @@ struct MetaDetailView: View {
         .frame(height: height)
     }
 
-    private var heroContent: some View {
+    private func heroContent(_ primary: Primary?) -> some View {
         VStack(alignment: wide ? .leading : .center, spacing: 14) {
             TitleArt(logo: logo, name: name, maxHeight: short ? 64 : wide ? (Device.isPad ? 136 : 104) : 100)
                 .frame(maxWidth: wide ? (Device.isPad ? 440 : 340) : .infinity,
@@ -380,7 +402,7 @@ struct MetaDetailView: View {
                     .lineLimit(short ? 2 : 3)
                     .frame(maxWidth: Device.isPad ? 560 : 480, alignment: .leading)
             }
-            actionButtons
+            actionButtons(primary)
                 .frame(maxWidth: wide ? (short ? 560 : 440) : .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: wide ? .leading : .center)
@@ -427,28 +449,33 @@ struct MetaDetailView: View {
     private func start(_ route: StreamsRoute) async {
         starting = true
         defer { starting = false }
-        if let item = await QuickPlay.resolve(video: route.video, queue: route.queue, addons: addons) {
+        let item = await QuickPlay.resolve(video: route.video, queue: route.queue, addons: addons)
+        // Left the page while the stream was looked up: nothing starts behind your back.
+        guard onTop else { return }
+        if let item {
             coordinator.play(item)
         } else {
             streamsRoute = route
         }
     }
 
-    private var actionButtons: some View {
+    private func actionButtons(_ primary: Primary?) -> some View {
         // Landscape iPhone: Play and the actions share one row.
         let layout = short ? AnyLayout(HStackLayout(alignment: .center, spacing: 22))
                            : AnyLayout(VStackLayout(alignment: wide ? .leading : .center, spacing: 16))
         return layout {
             if let primary {
                 VStack(spacing: 7) {
+                    let waiting = primary.label.hasPrefix("Coming")
                     Button {
-                        Task { await start(primaryRoute(primary.video)) }
+                        // Not out yet: nothing starts by itself, but an early copy can be looked for.
+                        if waiting { streamsRoute = primaryRoute(primary.video) } else { Task { await start(primaryRoute(primary.video)) } }
                     } label: {
                         HStack(spacing: 8) {
                             if starting {
                                 ProgressView().tint(.black)
                             } else {
-                                Image(systemName: "play.fill")
+                                Image(systemName: waiting ? "calendar" : "play.fill")
                             }
                             Text(starting ? "Starting…" : primary.label)
                         }
@@ -486,7 +513,8 @@ struct MetaDetailView: View {
                 }
                 .sensoryFeedback(.success, trigger: saved)
 
-                if let trailer = meta?.trailerId, let url = URL(string: "https://www.youtube.com/watch?v=\(trailer)") {
+                if let trailer = MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []).first,
+                   let url = URL(string: "https://www.youtube.com/watch?v=\(trailer)") {
                     HeroAction(symbol: "play.rectangle", label: "Trailer", wide: wide) { openURL(url) }
                 }
 
@@ -554,7 +582,7 @@ struct MetaDetailView: View {
     // MARK: Episodes
 
     private var seasonPicker: some View {
-        HStack(alignment: .firstTextBaseline) {
+        ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(seasons, id: \.self) { number in
@@ -578,6 +606,7 @@ struct MetaDetailView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .id(number)
                         .accessibilityAddTraits(season == number ? .isSelected : [])
                         .accessibilityValue(complete ? "Watched" : "")
                         .contextMenu {
@@ -592,6 +621,9 @@ struct MetaDetailView: View {
                 .padding(.horizontal, Device.margin)
             }
             .scrollIndicators(.hidden)
+            // The season you're in may be far along the row.
+            .onAppear { proxy.scrollTo(season, anchor: .center) }
+            .onChange(of: season) { _, new in withAnimation(.snappy) { proxy.scrollTo(new, anchor: .center) } }
         }
         .sensoryFeedback(.selection, trigger: season)
     }
@@ -608,6 +640,7 @@ struct MetaDetailView: View {
     }
 
     private var episodeShelf: some View {
+        ScrollViewReader { proxy in
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(episodes) { video in
@@ -617,6 +650,8 @@ struct MetaDetailView: View {
                                     fallbacks: episodeFallbacks(video))
                     }
                     .buttonStyle(CardButtonStyle())
+                    // Not aired yet: no streams to open (touch and hold still offers the list).
+                    .disabled(video.upcoming)
                     .contextMenu {
                         Button("Play", systemImage: "play.fill") { Task { await start(route(for: video)) } }
                         Button("Choose Stream…", systemImage: "list.bullet") { streamsRoute = route(for: video) }
@@ -637,6 +672,11 @@ struct MetaDetailView: View {
         }
         .scrollTargetBehavior(.viewAligned)
         .scrollIndicators(.hidden)
+        // Opens on the episode to watch, not always the first.
+        .onAppear {
+            if let target = shelfTarget, target != episodes.first?.id { proxy.scrollTo(target, anchor: .center) }
+        }
+        }
         .id(season)
         .transition(.opacity)
     }
@@ -795,6 +835,9 @@ struct MetaDetailView: View {
             season = s
         } else if let s = nextUp?.season {
             season = s
+        } else if let last = orderedVideos.last(where: { !$0.upcoming && $0.season != 0 })?.season, seasons.contains(last) {
+            // All caught up: the latest season, not the first.
+            season = last
         } else if let first = seasons.first {
             season = first
         }
@@ -819,7 +862,8 @@ struct MetaDetailView: View {
             let ordered = EpisodeQueue.ordered(found.videos)
             orderedVideos = ordered
             seasons = Self.seasons(in: ordered)
-            addonVideoIds = found.videos.map(\.id)
+            // From the saved copy: `found` may already have episodes other sources added.
+            addonVideoIds = await MetaResolver.savedVideoIds(type: ref.type, id: ref.id) ?? found.videos.map(\.id)
             withAnimation(.smooth(duration: 0.45)) { meta = found }
         }
         loaded = true
@@ -1027,6 +1071,14 @@ enum EpisodeQueue {
             if sa != sb { return sa < sb }
             return (a.episode ?? 0) < (b.episode ?? 0)
         }
+    }
+
+    /// The first episode when nothing is watched, else the first one out and unwatched after the
+    /// last ✓, else one skipped before it; nil when everything out is watched.
+    static func nextUp(in list: [StremioMeta.Video], watched: (String) -> Bool) -> StremioMeta.Video? {
+        guard let last = list.lastIndex(where: { watched($0.id) }) else { return list.first }
+        return list[(last + 1)...].first { !$0.upcoming && !watched($0.id) }
+            ?? list[..<last].first { !$0.upcoming && !watched($0.id) }
     }
 
     /// Up to 40 episodes after `videoId`; specials only follow a special.

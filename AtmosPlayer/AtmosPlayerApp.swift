@@ -68,8 +68,8 @@ struct AtmosPlayerApp: App {
                 .task {
                     // Progress recorded when the player closes also goes to the Stremio account.
                     let account = self.account
-                    watch.onRecord = { ref, position, duration in
-                        Task { await account.pushProgress(ref, position: position, duration: duration) }
+                    watch.onRecord = { ref, position, duration, next in
+                        Task { await account.pushProgress(ref, position: position, duration: duration, next: next) }
                         Task { await TraktAccount.shared.scrobble(ref, position: position, duration: duration) }
                     }
                     watch.onRemove = { ref in
@@ -84,6 +84,7 @@ struct AtmosPlayerApp: App {
                     }
                     // Picks up downloads that carried on while the app was closed.
                     _ = DownloadStore.shared
+                    DiskStore.pruneCaches()
                     await account.sync(addons: addons, watch: watch)
                     await TraktAccount.shared.sync()
                 }
@@ -118,6 +119,9 @@ struct RootView: View {
             tabs
                 .opacity(homeHidden ? 0 : 1)
                 .allowsHitTesting(coordinator.current == nil)
+            if coordinator.current == nil {
+                InAppIsland { tab = 1 }
+            }
             // The player fades in over the app and fades out back to it. It is drawn in the
             // same window (not a separate full-screen cover), so leaving it never waits on a
             // presentation animation or a forced rotation.
@@ -142,6 +146,12 @@ struct RootView: View {
         }
     }
 
+    /// A link, Siri or iPhone search asked for a page: the player would hide it, so it closes
+    /// (saving the place as usual).
+    private func leavePlayer() {
+        if coordinator.current != nil { coordinator.current = nil }
+    }
+
     private var spotlightTitles: [MetaRef] {
         favorites.items + watch.entries.map {
             MetaRef(id: $0.ref.metaId, type: $0.ref.type, name: $0.ref.name, poster: $0.ref.poster)
@@ -162,8 +172,7 @@ struct RootView: View {
                 Text("Player engine unavailable: \(model.engineError ?? "unknown error")")
                     .multilineTextAlignment(.center)
                 Button("Close") { coordinator.current = nil }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Brand.accent)
+                    .buttonStyle(PrimaryButtonStyle())
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -235,6 +244,7 @@ struct RootView: View {
             }
             // atmosplayer://downloads, from the downloads Live Activity.
             if components.host == "downloads" {
+                leavePlayer()
                 tab = 1
                 return
             }
@@ -267,8 +277,10 @@ struct RootView: View {
         .task(id: router.revision) {
             switch router.pending {
             case .title?:
+                leavePlayer()
                 tab = 0
             case .search?:
+                leavePlayer()
                 tab = 3
             case .resumeLatest?:
                 _ = router.take()
