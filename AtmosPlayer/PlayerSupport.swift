@@ -194,7 +194,10 @@ struct PanelRow: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            Haptics.select()
+            action()
+        } label: {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Image(systemName: "checkmark")
                     .font(.subheadline.weight(.bold))
@@ -365,6 +368,7 @@ struct TrackPickerPanel: View {
 
     private func timingButton(_ symbol: String, _ step: Double) -> some View {
         Button {
+            Haptics.select()
             subtitleOffset = min(max(((subtitleOffset + step) * 100).rounded() / 100, -10), 10)
         } label: {
             Image(systemName: symbol)
@@ -574,7 +578,10 @@ struct PlayerSettingsPanel: View {
     }
 
     private func chip(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.select()
+            action()
+        } label: {
             Text(label)
                 .font(.footnote.weight(.semibold).monospacedDigit())
                 .padding(.horizontal, 12).padding(.vertical, 7)
@@ -590,21 +597,21 @@ struct PlayerSettingsPanel: View {
     private func stepperRow(value: Double, label: String, step: Double = 0.05,
                             change: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 10) {
-            Button { change(-step) } label: {
+            Button { Haptics.select(); change(-step) } label: {
                 Image(systemName: "minus").font(.subheadline.weight(.bold))
                     .frame(width: 44, height: 36).background(.white.opacity(0.15), in: Capsule())
                     .frame(height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Decrease")
             Text(label).font(.subheadline.monospacedDigit().weight(.semibold)).frame(maxWidth: .infinity)
-            Button { change(step) } label: {
+            Button { Haptics.select(); change(step) } label: {
                 Image(systemName: "plus").font(.subheadline.weight(.bold))
                     .frame(width: 44, height: 36).background(.white.opacity(0.15), in: Capsule())
                     .frame(height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Increase")
             if value != 0 {
-                Button { change(-value) } label: {
+                Button { Haptics.select(); change(-value) } label: {
                     Image(systemName: "arrow.counterclockwise").font(.subheadline.weight(.bold))
                         .frame(width: 36, height: 36).background(.white.opacity(0.15), in: Circle())
                         .frame(width: 44, height: 44).contentShape(Rectangle())

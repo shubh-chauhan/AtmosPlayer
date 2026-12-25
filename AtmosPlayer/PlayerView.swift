@@ -42,9 +42,26 @@ struct PlayerView: View {
     @State private var hud: AdjustmentHUD?
     @State private var swipeKind: SwipeAdjustment?
     @State private var swipeStart = 0.0
+    /// How far the finger had already moved when the swipe took hold, so the level doesn't jump.
+    @State private var swipeOrigin: CGFloat = 0
+    /// These reset themselves when the system cancels a gesture (Control Center, a call), which
+    /// never reports an end.
+    @GestureState private var swiping = false
+    @GestureState private var pinching = false
+    /// This finger is part of a pinch: it doesn't change brightness or volume.
+    @State private var swipeBlocked = false
     @State private var hudHideTask: Task<Void, Never>?
     @State private var boosting = false
     @State private var rateBeforeBoost: Float = 1
+    /// Letting go after a hold isn't a tap.
+    @State private var boostEnded = Date.distantPast
+    /// Where a skip still on its way is heading, so quick skips add up.
+    @State private var skipTarget: Double?
+    /// Played again by a tap on the picture: the controls clear off sooner.
+    @State private var hideSooner = false
+    /// Bumped on each skip, for its button's bounce.
+    @State private var backPulse = 0
+    @State private var forwardPulse = 0
     @State private var countdownTask: Task<Void, Never>?
     @State private var sidePanel: PlayerSidePanel?
     @State private var fill = false
@@ -179,7 +196,8 @@ struct PlayerView: View {
                 .animation(.spring(response: 0.3, dampingFraction: 0.85), value: boosting)
                 .animation(.spring(response: 0.3, dampingFraction: 0.85), value: hud == nil)
 
-                if !starting {
+                // One thing in the centre at a time: this, "Reconnecting", or the play button.
+                if !starting && !recovering && playIntent == nil {
                     BufferingIndicator(engine: engine)
                 }
                 if recovering && !starting {
@@ -200,7 +218,8 @@ struct PlayerView: View {
                         .transition(.opacity)
                 }
 
-                if showControls && !starting {
+                // The error card has its own buttons; the controls showed through behind it.
+                if showControls && !starting && loadError == nil {
                     if locked {
                         lockedOverlay
                             .transition(.opacity)
@@ -288,7 +307,7 @@ struct PlayerView: View {
         }
         .onChange(of: scenePhase) { old, phase in
             if old == .active {
-                playingWhenLeft = status.state == .playing
+                playingWhenLeft = engineMeansToPlay
                 PlayerBrightness.shared.resign()
             }
             if phase == .active { PlayerBrightness.shared.resume() }
@@ -321,7 +340,10 @@ struct PlayerView: View {
                 countdownTask?.cancel()
                 nextState = .idle
             }
-            if state == .playing { scheduleHide() }
+            if state == .playing {
+                scheduleHide(after: hideSooner ? 0.9 : 4)
+                hideSooner = false
+            }
             if playIntent != nil {
                 playIntentReset?.cancel()
                 withAnimation(.snappy(duration: 0.22)) { playIntent = nil }
@@ -418,17 +440,19 @@ struct PlayerView: View {
             )
             .simultaneousGesture(
                 MagnifyGesture()
+                    .updating($pinching) { _, state, _ in state = true }
                     .onEnded { value in
                         guard !locked else { return }
                         let wanted = value.magnification > 1
                         // A soft click as the picture snaps to fill or fit, only when it changes.
-                        if wanted != fill { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
+                        if wanted != fill { Haptics.grab() }
                         setFill(wanted)
                     }
             )
             // Swipe up / down: brightness on the left half, volume on the right.
             .simultaneousGesture(
                 DragGesture(minimumDistance: 14)
+                    .updating($swiping) { _, state, _ in state = true }
                     .onChanged { value in swipeChanged(value, size: size) }
                     .onEnded { _ in swipeEnded() }
             )
@@ -437,6 +461,16 @@ struct PlayerView: View {
                 startBoost()
             } onPressingChanged: { pressing in
                 if !pressing { endBoost() }
+            }
+            .onChange(of: pinching) { _, isPinching in
+                guard isPinching, swiping else { return }
+                swipeBlocked = true
+                swipeEnded()
+            }
+            .onChange(of: swiping) { _, isSwiping in
+                guard !isSwiping else { return }
+                swipeBlocked = false
+                swipeEnded()
             }
             .accessibilityElement()
             .accessibilityLabel("Video")
@@ -447,7 +481,7 @@ struct PlayerView: View {
     }
 
     private func swipeChanged(_ value: DragGesture.Value, size: CGSize) {
-        guard !locked, !boosting, sidePanel == nil else { return }
+        guard !locked, !boosting, !pinching, !swipeBlocked, sidePanel == nil else { return }
         if swipeKind == nil {
             // Only a mostly vertical swipe away from the very top / bottom edges counts.
             let dx = abs(value.translation.width), dy = abs(value.translation.height)
@@ -455,15 +489,16 @@ struct PlayerView: View {
                   value.startLocation.y > 40, value.startLocation.y < size.height - 40 else { return }
             let kind: SwipeAdjustment = value.startLocation.x < size.width / 2 ? .brightness : .volume
             swipeKind = kind
+            swipeOrigin = value.translation.height
             swipeStart = kind == .brightness ? DeviceLevels.shared.brightness : DeviceLevels.shared.volume
             hudHideTask?.cancel()
         }
         guard let kind = swipeKind else { return }
         // A swipe across 60 % of the screen's height goes from 0 to full.
-        let level = min(max(swipeStart - value.translation.height / (size.height * 0.6), 0), 1)
+        let level = min(max(swipeStart - (value.translation.height - swipeOrigin) / (size.height * 0.6), 0), 1)
         // A tick as the level reaches empty or full, like the system's own sliders.
         if (level == 0 || level == 1), hud?.kind != kind || hud?.value != level {
-            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
+            Haptics.edge()
         }
         switch kind {
         case .brightness:
@@ -494,18 +529,21 @@ struct PlayerView: View {
         rateBeforeBoost = speed
         boosting = true
         engine.setRate(2)
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Haptics.play()
     }
 
     private func endBoost() {
         guard boosting else { return }
         boosting = false
+        boostEnded = Date()
         engine.setRate(rateBeforeBoost)
+        Haptics.grab()
     }
 
     /// A tap in the middle of the picture plays or pauses straight away. On the sides, a single
     /// tap shows or hides the controls and a double tap skips (each further quick tap skips again).
     private func tapped(at point: CGPoint, width: CGFloat, size: CGSize) {
+        guard !boosting, Date().timeIntervalSince(boostEnded) > 0.25 else { return }
         if locked {
             toggleControls()
             return
@@ -520,7 +558,8 @@ struct PlayerView: View {
         }
         let forward = point.x > width / 2
         let now = Date()
-        if let last = lastSideTap, last.forward == forward, now.timeIntervalSince(last.at) < 0.3 {
+        // The same wait as the single tap's below, or a tap in between did both.
+        if hasStarted, let last = lastSideTap, last.forward == forward, now.timeIntervalSince(last.at) < 0.28 {
             pendingSideTap?.cancel()
             lastSideTap = (now, forward)
             skip(forward ? skipSeconds : -skipSeconds, flash: true)
@@ -542,13 +581,21 @@ struct PlayerView: View {
         menuHeld = false
         if !showControls { withAnimation(.easeOut(duration: 0.18)) { showControls = true } }
         togglePlayback()
-        if resuming { scheduleHide(after: 0.9) }
+        if resuming {
+            scheduleHide(after: 0.9)
+            // The engine reports playing a moment later, which starts the wait again.
+            hideSooner = true
+        }
     }
 
     private func toggleControls() {
         menuHeld = false
+        hideSooner = false
         withAnimation(.easeInOut(duration: 0.25)) { showControls.toggle() }
-        if showControls { scheduleHide() }
+        if showControls {
+            Haptics.prepare()
+            scheduleHide()
+        }
     }
 
     /// Hide the controls after a few seconds of no interaction while playing.
@@ -572,6 +619,7 @@ struct PlayerView: View {
     private func interacted() {
         // A menu closed without a choice reports nothing; any other touch means it is gone.
         menuHeld = false
+        hideSooner = false
         if !showControls { withAnimation { showControls = true } }
         scheduleHide()
     }
@@ -622,7 +670,7 @@ struct PlayerView: View {
             AirPlayButton()
                 .frame(width: 44, height: 44)
                 .glass(Circle(), interactive: true)
-            GlassIconButton(symbol: "lock.open.fill", label: "Lock Controls") {
+            GlassIconButton(symbol: "lock.open.fill", label: "Lock Controls", haptic: false) {
                 withAnimation { locked = true }
                 scheduleHide()
             }
@@ -632,13 +680,23 @@ struct PlayerView: View {
     private var isBusy: Bool { status.busy }
 
     /// The play / pause icon: your tap first, then the engine.
-    private var showsPlaying: Bool { playIntent ?? (status.state == .playing) }
+    private var showsPlaying: Bool { playIntent ?? engineMeansToPlay }
+
+    /// Playing, or about to again once a seek lands. Counting a seek as paused made a tap during
+    /// it play instead of pause.
+    private var engineMeansToPlay: Bool {
+        status.state == .playing || (status.state == .seeking && wasPlaying)
+    }
 
     private func togglePlayback() {
+        // Nothing to play or pause until the stream is back; it returns as it was.
+        guard !recovering else { return }
         let play = !showsPlaying
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Haptics.play()
         withAnimation(.snappy(duration: 0.22)) { playIntent = play }
         playPulse += 1
+        // A seek reports playing or paused only when it lands.
+        if status.state == .seeking { wasPlaying = play }
         if status.state == .ended {
             replay(at: 0)
         } else if engine.needsForegroundVideoRestore {
@@ -666,6 +724,7 @@ struct PlayerView: View {
                     .font(.system(size: 34 * k, weight: .regular))
                     .frame(width: 64 * k, height: 64 * k)
                     .contentShape(Circle())
+                    .symbolEffect(.bounce.down, options: .speed(1.5), value: backPulse)
             }
             .accessibilityLabel("Skip back \(Int(skipSeconds)) seconds")
             Button(action: togglePlayback) {
@@ -676,7 +735,7 @@ struct PlayerView: View {
                     .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp), options: .speed(1.6)))
                     .symbolEffect(.bounce.down, options: .speed(1.5), value: playPulse)
                     // The buffering spinner takes this spot while it shows.
-                    .opacity(isBusy && playIntent == nil ? 0 : 1)
+                    .opacity(recovering || (isBusy && playIntent == nil) ? 0 : 1)
                     .animation(.easeInOut(duration: 0.18), value: isBusy)
             }
             .buttonStyle(PressScaleButtonStyle(scale: 0.86))
@@ -686,6 +745,7 @@ struct PlayerView: View {
                     .font(.system(size: 34 * k, weight: .regular))
                     .frame(width: 64 * k, height: 64 * k)
                     .contentShape(Circle())
+                    .symbolEffect(.bounce.down, options: .speed(1.5), value: forwardPulse)
             }
             .accessibilityLabel("Skip forward \(Int(skipSeconds)) seconds")
         }
@@ -797,7 +857,7 @@ struct PlayerView: View {
                     .contentShape(Capsule())
                     .glass(Capsule(), interactive: true)
             }
-            .buttonStyle(PressScaleButtonStyle())
+            .buttonStyle(GlassPressButtonStyle())
             .foregroundStyle(.white)
             .padding(.bottom, 24)
         }
@@ -975,6 +1035,7 @@ struct PlayerView: View {
 
     private func load() async {
         loadError = nil
+        skipTarget = nil
         // The engine numbers added subtitles afresh on every load (5: a retry left them dead).
         addedSubtitleURLs = [:]
         // The last title's online subtitles must not be picked for this one.
@@ -1174,19 +1235,22 @@ struct PlayerView: View {
     }
 
     private func skip(_ delta: Double, flash: Bool) {
-        var target = max(engine.clock.currentTime + delta, 0)
+        Haptics.skip()
+        // The clock only moves once a seek is under way, so skips tapped quickly after each other
+        // count from where the last one is going.
+        var target = max((skipTarget ?? engine.clock.currentTime) + delta, 0)
         if engine.duration > 0 { target = min(target, max(engine.duration - 1, 0)) }
         if status.state == .ended {
             replay(at: target)
             return
         }
+        skipTarget = target
         Task {
             await engine.seek(to: target)
+            if skipTarget == target { skipTarget = nil }
             PlaybackRemote.shared.refresh()
         }
         if flash {
-            // Double-tap seek: a light tap felt under the finger, one per jump.
-            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.8)
             let previous = (seekFlash?.forward == (delta > 0)) ? (seekFlash?.seconds ?? 0) : 0
             let flashValue = SeekFlash(forward: delta > 0, seconds: previous + abs(delta))
             withAnimation(.easeOut(duration: 0.15)) { seekFlash = flashValue }
@@ -1195,6 +1259,7 @@ struct PlayerView: View {
                 if seekFlash == flashValue { withAnimation { seekFlash = nil } }
             }
         } else {
+            if delta < 0 { backPulse += 1 } else { forwardPulse += 1 }
             interacted()
         }
     }
@@ -1279,17 +1344,22 @@ struct GlassIconButton: View {
     let symbol: String
     /// What VoiceOver says (the symbol's own name is often wrong: an open lock that locks).
     let label: String
+    /// Off where the action has its own (locking).
+    var haptic = true
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if haptic { Haptics.button() }
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
                 .glass(Circle(), interactive: true)
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.92))
+        .buttonStyle(GlassPressButtonStyle())
         .foregroundStyle(.white)
         .accessibilityLabel(label)
     }
@@ -1392,7 +1462,7 @@ struct SkipSegmentOverlay: View {
                 if let current {
                     Button {
                         Task { await engine.seek(to: current.end) }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Haptics.skip()
                         onSkip()
                     } label: {
                         Label(current.label, systemImage: "forward.end.fill")
@@ -1402,7 +1472,7 @@ struct SkipSegmentOverlay: View {
                             .contentShape(Capsule())
                             .glass(Capsule(), interactive: true)
                     }
-                    .buttonStyle(PressScaleButtonStyle())
+                    .buttonStyle(GlassPressButtonStyle())
                     .foregroundStyle(.white)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
@@ -1605,7 +1675,8 @@ struct ScrubBar: View {
                 .frame(height: barHeight)
                 .clipShape(Capsule())
                 .frame(height: 30)
-                .contentShape(Rectangle())
+                // Looks the same; the touch area is a full 44 points.
+                .contentShape(Rectangle().inset(by: -7))
                 .accessibilityElement()
                 .accessibilityLabel("Position")
                 .accessibilityValue("\(formatTime(shownTime)) of \(formatTime(engine.duration))")
@@ -1622,9 +1693,9 @@ struct ScrubBar: View {
                             let f = min(max(value.location.x / width, 0), 1)
                             // Grabbing the bar, and reaching its start or end, can be felt.
                             if !scrubbing {
-                                UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.7)
+                                Haptics.grab()
                             } else if (f == 0 || f == 1), let previous = dragTime, previous != f * duration {
-                                UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
+                                Haptics.edge()
                             }
                             dragTime = f * duration
                             if !scrubbing { scrubbing = true }

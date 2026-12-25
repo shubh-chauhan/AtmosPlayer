@@ -106,6 +106,65 @@ struct PressScaleButtonStyle: ButtonStyle {
     }
 }
 
+/// Buttons made of interactive glass. On iOS 26 the glass answers the finger itself: it swells and
+/// a highlight follows the touch. Shrinking and dimming it as well fought that and dulled the shine,
+/// so this only steps in before iOS 26.
+struct GlassPressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+    @Environment(\.isEnabled) private var isEnabled
+
+    private static var glassReacts: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shrinks = configuration.isPressed && !Self.glassReacts
+        configuration.label
+            .scaleEffect(shrinks ? scale : 1)
+            .opacity(isEnabled ? (shrinks ? 0.75 : 1) : 0.45)
+            .animation(.spring(response: 0.22, dampingFraction: 0.62), value: configuration.isPressed)
+    }
+}
+
+/// The player's haptics. The generators are kept and warmed up: one made at the moment of the tap
+/// has to wake the Taptic Engine first, so it is felt late or not at all.
+@MainActor
+enum Haptics {
+    private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let soft = UIImpactFeedbackGenerator(style: .soft)
+    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
+    private static let choice = UISelectionFeedbackGenerator()
+
+    /// Call when a tap is likely next (the controls came up).
+    static func prepare() {
+        medium.prepare()
+        light.prepare()
+    }
+
+    /// Play and pause, and holding for 2x.
+    static func play() { fire(medium, 1) }
+    /// A skip.
+    static func skip() { fire(light, 0.8) }
+    /// A button.
+    static func button() { fire(light, 0.5) }
+    /// Something taken hold of or let go: the timeline, 2x, fill and fit.
+    static func grab() { fire(soft, 0.7) }
+    /// The end of a slider's travel.
+    static func edge() { fire(rigid, 0.6) }
+    /// One of several choices picked, or a value stepped.
+    static func select() {
+        choice.selectionChanged()
+        choice.prepare()
+    }
+
+    private static func fire(_ generator: UIImpactFeedbackGenerator, _ intensity: CGFloat) {
+        generator.impactOccurred(intensity: intensity)
+        generator.prepare()
+    }
+}
+
 // MARK: - iPad
 
 /// Sizes that differ between iPhone and iPad.
