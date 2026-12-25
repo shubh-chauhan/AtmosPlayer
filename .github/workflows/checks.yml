@@ -2,10 +2,16 @@ name: Checks
 
 # The slow checks, kept apart from the build so the app update never waits on them: the
 # simulator self-check (screenshots only when asked for) and the engine's HDR detection.
+# On main they start only once the build has finished: GitHub often has a single free Mac, and
+# a check holding it made the build wait until GitHub cancelled it, so no update went out.
 
 on:
+  workflow_run:
+    workflows: ["Build unsigned IPA"]
+    types: [completed]
+    branches: [main]
   push:
-    branches: [main, 'improve/**']
+    branches: ['improve/**']
   workflow_dispatch:
     inputs:
       screenshots:
@@ -29,6 +35,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # After a build: the commit that was built, not whatever main is now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Generate Xcode project
         run: |
@@ -111,7 +120,7 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
 
       - name: Screenshot screens
-        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        if: inputs.screenshots || contains((github.event.workflow_run.head_commit.message || github.event.head_commit.message), '[screens]')
         run: |
           xcrun simctl ui "$UDID" appearance dark
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
@@ -263,7 +272,7 @@ jobs:
           ls -l shots
 
       - uses: actions/upload-artifact@v4
-        if: always() && (inputs.screenshots || contains(github.event.head_commit.message, '[screens]'))
+        if: always() && (inputs.screenshots || contains((github.event.workflow_run.head_commit.message || github.event.head_commit.message), '[screens]'))
         with:
           name: preview-screenshots
           path: shots
@@ -271,28 +280,28 @@ jobs:
 
       - name: Package the simulator app
         # For running the app in a browser (appetize.io: upload this zip, it runs in an iPhone simulator).
-        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        if: inputs.screenshots || contains((github.event.workflow_run.head_commit.message || github.event.head_commit.message), '[screens]')
         run: |
           cd build/Build/Products/Debug-iphonesimulator
           ditto -c -k --sequesterRsrc --keepParent AtmosPlayer.app "$GITHUB_WORKSPACE/AtmosPlayer-simulator.zip"
 
       - uses: actions/upload-artifact@v4
-        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        if: inputs.screenshots || contains((github.event.workflow_run.head_commit.message || github.event.head_commit.message), '[screens]')
         with:
           name: AtmosPlayer-simulator-app
           path: AtmosPlayer-simulator.zip
           if-no-files-found: warn
 
       - name: Publish to the previews branch
-        if: inputs.screenshots || contains(github.event.head_commit.message, '[screens]')
+        if: inputs.screenshots || contains((github.event.workflow_run.head_commit.message || github.event.head_commit.message), '[screens]')
         run: |
           cd shots
           git init -q -b previews
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          echo "Screenshots of ${{ github.sha }}" > README.md
+          echo "Screenshots of ${{ github.event.workflow_run.head_sha || github.sha }}" > README.md
           git add -A
-          git commit -qm "Screenshots of ${{ github.sha }}"
+          git commit -qm "Screenshots of ${{ github.event.workflow_run.head_sha || github.sha }}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previews
 
       - name: Self-check
@@ -406,6 +415,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # After a build: the commit that was built, not whatever main is now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Build aetherctl with the patches
         run: |
