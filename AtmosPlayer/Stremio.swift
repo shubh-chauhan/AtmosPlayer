@@ -29,7 +29,7 @@ extension KeyedDecodingContainer {
 
     func lossyInt(_ key: Key) -> Int? {
         if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(exactly: d.rounded(.towardZero)) }
         if let s = try? decodeIfPresent(String.self, forKey: key) { return Int(s) }
         return nil
     }

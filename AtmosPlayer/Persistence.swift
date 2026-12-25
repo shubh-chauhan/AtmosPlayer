@@ -170,7 +170,7 @@ final class PendingWrites: ObservableObject {
     /// Only failures that can pass by themselves are kept: no connection, or a server error.
     static func isTemporary(_ error: Error) -> Bool {
         if error is URLError { return true }
-        if let failure = error as? StremioAPI.Failure, case .message(let text) = failure { return text.contains("HTTP 5") }
+        if let failure = error as? StremioAPI.Failure, case .unavailable = failure { return true }
         return false
     }
 

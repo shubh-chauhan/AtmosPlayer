@@ -19,13 +19,18 @@ enum SelfCheck {
         checkDownloadActivity()
         checkWatchSync()
         checkStreams()
-        if failures.isEmpty {
-            print("SELFCHECK PASS")
-        } else {
-            failures.forEach { print("SELFCHECK FAIL \($0)") }
+        Task { @MainActor in
+            // After the app's own start-up, so its stores don't change under the test.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await EndToEnd.run { expect($0, $1, line: 0) }
+            if failures.isEmpty {
+                print("SELFCHECK PASS")
+            } else {
+                failures.forEach { print("SELFCHECK FAIL \($0)") }
+            }
+            fflush(stdout)
+            exit(failures.isEmpty ? 0 : 1)
         }
-        fflush(stdout)
-        exit(failures.isEmpty ? 0 : 1)
     }
 
     private static var failures: [String] = []

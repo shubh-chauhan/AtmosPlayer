@@ -114,7 +114,7 @@ jobs:
           # Judged in its own step below. The simulator stays booted for the screenshots: re-booting
           # one after shutdown hangs on this runner.
           xcrun simctl launch --console-pty --terminate-running-process "$UDID" com.atmosplayer.app -selfCheck YES > selfcheck.log 2>&1 &
-          for i in $(seq 1 30); do grep -q "SELFCHECK" selfcheck.log && break; sleep 2; done
+          for i in $(seq 1 75); do grep -q "SELFCHECK" selfcheck.log && break; sleep 2; done
           sleep 2
           xcrun simctl terminate "$UDID" com.atmosplayer.app 2>/dev/null || true
           echo "UDID=$UDID" >> "$GITHUB_ENV"

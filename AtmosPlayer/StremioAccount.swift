@@ -412,11 +412,13 @@ struct LibraryItem {
 enum StremioAPI {
     enum Failure: LocalizedError {
         case message(String)
+        /// Stremio couldn't answer just now: worth trying again later.
+        case unavailable(String)
         case sessionExpired
 
         var errorDescription: String? {
             switch self {
-            case .message(let text): return text
+            case .message(let text), .unavailable(let text): return text
             case .sessionExpired: return "Your Stremio session expired."
             }
         }
@@ -429,6 +431,9 @@ enum StremioAPI {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
+        if let code = (response as? HTTPURLResponse)?.statusCode, code >= 500 || code == 429 || code == 408 {
+            throw Failure.unavailable("Stremio is busy (HTTP \(code)).")
+        }
         let json = try? JSONSerialization.jsonObject(with: data)
         if let error = (json as? [String: Any])?["error"] {
             let info = error as? [String: Any]
@@ -442,7 +447,8 @@ enum StremioAPI {
             throw Failure.message("Stremio answered with HTTP \(http.statusCode).")
         }
         guard let result = (json as? [String: Any])?["result"] else {
-            throw Failure.message("Unexpected answer from Stremio.")
+            // Not Stremio's own words (a Wi-Fi sign-in page, say).
+            throw Failure.unavailable("Unexpected answer from Stremio.")
         }
         return result
     }
