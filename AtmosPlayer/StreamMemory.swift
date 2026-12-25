@@ -164,6 +164,7 @@ enum QuickPlay {
     }
 
     /// The videos of the same show that come after `video`, by season and episode.
+    @MainActor
     static func following(_ video: VideoRef, in saved: [VideoRef]) -> [VideoRef] {
         guard let current = TraktAccount.episodeNumbers(video.videoId) else { return [] }
         return saved.compactMap { ref -> (ref: VideoRef, code: (Int, Int))? in
