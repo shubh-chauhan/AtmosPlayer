@@ -43,6 +43,29 @@ extension EnvironmentValues {
     @Entry var tabShown = true
 }
 
+/// Starts and stops the video of one card. It acts on the web view itself, at once: a covered
+/// screen's tasks are cancelled and its views aren't updated, and a request to YouTube's script
+/// may not run once the app is in the background, so either left the trailer playing.
+@MainActor
+fileprivate final class TrailerRemote {
+    weak var web: WKWebView? { didSet { apply() } }
+    private var running = false
+
+    init() { TrailerPool.shared.remotes.add(self) }
+
+    func run(_ on: Bool) {
+        running = on
+        apply()
+    }
+
+    func apply() {
+        guard let web else { return }
+        let play = running && UIApplication.shared.applicationState != .background
+        web.setAllMediaPlaybackSuspended(!play, completionHandler: {})
+        if play { web.evaluateJavaScript("window.player && player.playVideo && player.playVideo()") }
+    }
+}
+
 /// Players for trailers that have already started, paused and kept loaded, newest last.
 @MainActor
 final class TrailerPool {
@@ -59,6 +82,7 @@ final class TrailerPool {
     }
 
     private var parked: [Parked] = []
+    fileprivate let remotes = NSHashTable<TrailerRemote>.weakObjects()
     /// Trailers YouTube refused to play here (an error, not a slow start): skipped for the session.
     var refused = Set<String>()
     /// Each paused player holds a few MB of video; three covers swiping back a page or two
@@ -71,6 +95,12 @@ final class TrailerPool {
         ) { _ in
             MainActor.assumeIsolated { TrailerPool.shared.clear() }
         }
+        // Nothing plays while the app is away, whatever the cards on screen got to hear about it.
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { TrailerPool.shared.remotes.allObjects.forEach { $0.apply() } }
+            }
+        }
     }
 
     func has(_ id: String?) -> Bool { parked.contains { $0.id == id } }
@@ -82,6 +112,7 @@ final class TrailerPool {
 
     fileprivate func park(_ item: Parked) {
         item.web.evaluateJavaScript("window.setMuted && setMuted(true); window.player && player.pauseVideo && player.pauseVideo()")
+        item.web.setAllMediaPlaybackSuspended(true, completionHandler: {})
         item.handler.target = nil
         item.web.removeFromSuperview()
         if let older = take(item.id) { Self.destroy(older.web) }
@@ -95,6 +126,7 @@ final class TrailerPool {
     }
 
     fileprivate static func destroy(_ web: WKWebView) {
+        web.setAllMediaPlaybackSuspended(true, completionHandler: {})
         web.evaluateJavaScript("window.player && player.stopVideo && player.stopVideo()")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "yt")
         web.stopLoading()
@@ -120,6 +152,7 @@ struct TrailerBackdrop: View {
     @AppStorage(TrailerPreviews.key) private var enabled = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabShown) private var tabShown
+    @State private var remote = TrailerRemote()
     @State private var armed = false
     @State private var showing = false
     /// The video is moving (reported by the player).
@@ -162,7 +195,7 @@ struct TrailerBackdrop: View {
                 // Fill the card the way artwork does (crop, never letterbox), slightly
                 // oversized so a widescreen trailer's black bars fall outside the card.
                 let size = Self.fill(geo.size, scale: 1.3)
-                YouTubeLoop(videoId: youtubeId, muted: muted, onStatus: { status = $0 },
+                YouTubeLoop(videoId: youtubeId, muted: muted, remote: remote, onStatus: { status = $0 },
                             onFailed: { tryNext(after: youtubeId, refused: true) }) { isPlaying in
                     playing = isPlaying
                     playingId = isPlaying ? youtubeId : nil
@@ -191,6 +224,10 @@ struct TrailerBackdrop: View {
         }
         .allowsHitTesting(false)
         .onChange(of: showing) { _, value in onShowing(value) }
+        // Stopped at once, before any fade. The task below starts it again when it is wanted; it
+        // also runs each time the card comes back on screen.
+        .onChange(of: wanted) { _, value in if !value { remote.run(false) } }
+        .onDisappear { remote.run(false) }
         .task(id: Key(id: youtubeId, wanted: wanted, count: candidates.count)) {
             guard wanted else {
                 // Fade the video out first, then hand the player to the pool.
@@ -204,6 +241,7 @@ struct TrailerBackdrop: View {
                 playing = false
                 return
             }
+            remote.run(true)
             // Came back during the fade-out: the player never left, so just show it again.
             if armed && playing && playingId == youtubeId {
                 withAnimation(.easeInOut(duration: 0.35)) { showing = true }
@@ -257,6 +295,7 @@ fileprivate final class ScriptHandler: NSObject, WKScriptMessageHandler {
 private struct YouTubeLoop: UIViewRepresentable {
     let videoId: String
     let muted: Bool
+    let remote: TrailerRemote
     var onStatus: (String) -> Void = { _ in }
     var onFailed: () -> Void = {}
     let onPlaying: (Bool) -> Void
@@ -270,6 +309,7 @@ private struct YouTubeLoop: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.videoId = videoId
         coordinator.muted = muted
+        coordinator.remote = remote
 
         if let warm = TrailerPool.shared.take(videoId) {
             warm.handler.target = coordinator
@@ -278,7 +318,8 @@ private struct YouTubeLoop: UIViewRepresentable {
             coordinator.started = true
             host.addSubview(warm.web)
             onStatus("resumed")
-            warm.web.evaluateJavaScript("window.setMuted && setMuted(\(muted)); window.player && player.playVideo && player.playVideo()")
+            warm.web.evaluateJavaScript("window.setMuted && setMuted(\(muted))")
+            remote.web = warm.web
             return host
         }
 
@@ -306,6 +347,7 @@ private struct YouTubeLoop: UIViewRepresentable {
         coordinator.web = web
         coordinator.handler = handler
         host.addSubview(web)
+        remote.web = web
         return host
     }
 
@@ -322,6 +364,8 @@ private struct YouTubeLoop: UIViewRepresentable {
     static func dismantleUIView(_ host: UIView, coordinator: Coordinator) {
         guard let web = coordinator.web else { return }
         coordinator.web = nil
+        // The next trailer may already have taken this card's place.
+        if coordinator.remote?.web === web { coordinator.remote?.web = nil }
         // Only a trailer that actually played is worth keeping; a failed one is thrown away.
         if coordinator.started, let handler = coordinator.handler {
             TrailerPool.shared.park(.init(id: coordinator.videoId, web: web, handler: handler))
@@ -339,6 +383,7 @@ private struct YouTubeLoop: UIViewRepresentable {
         var started = false
         var web: WKWebView?
         fileprivate var handler: ScriptHandler?
+        fileprivate var remote: TrailerRemote?
 
         init(onPlaying: @escaping (Bool) -> Void, onStatus: @escaping (String) -> Void,
              onFailed: @escaping () -> Void) {
