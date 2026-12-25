@@ -20,7 +20,9 @@ final class DownloadActivityController: ObservableObject {
 
     /// What the island shows, for the app's own copy of it (`InAppIsland`): iOS hides an app's
     /// Live Activity while that app is on screen. Nil when nothing downloads.
-    @Published private(set) var shown: DownloadAttributes.ContentState?
+    @Published private(set) var shown: DownloadAttributes.ContentState? = PreviewMode.screen?.hasPrefix("notch") == true
+        ? DownloadAttributes.ContentState(phase: .downloading, title: "Interstellar", subtitle: nil, received: 1_750_000_000,
+                                          total: 4_600_000_000, rate: 78_000_000, updatedAt: Date(), finished: 1, count: 3, artFile: nil) : nil
 
     private var activity: Activity<DownloadAttributes>?
     private var cancellables: Set<AnyCancellable> = []

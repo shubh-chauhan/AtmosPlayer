@@ -1,0 +1,108 @@
+name: Shots
+on:
+  push:
+    branches: ['shots/**']
+jobs:
+  shots:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Fetch the TMDB logo (attribution)
+        # TMDB's terms ask for its logo where its data is shown; fetched from TMDB's own brand
+        # page at build time. Without it the app shows the name in text instead.
+        run: |
+          dir=AtmosPlayer/Assets.xcassets/TMDBLogo.imageset
+          mkdir -p "$dir"
+          if curl -sfL -o "$dir/tmdb-logo.svg" "https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"; then
+            printf '%s' '{"images":[{"filename":"tmdb-logo.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true}}' > "$dir/Contents.json"
+          else
+            rm -rf "$dir"
+            echo "::warning::TMDB logo not downloaded; the app shows the name instead"
+          fi
+
+      - name: Resolve packages and patch the engine
+        # EngineBundle/patches holds engine fixes not yet upstream (HDR read from the HEVC
+        # parameter sets when the container has no colour tags).
+        run: |
+          xcodebuild -resolvePackageDependencies -project AtmosPlayer.xcodeproj -scheme AtmosPlayer -derivedDataPath build
+          bash EngineBundle/apply-patches.sh build/SourcePackages/checkouts/AetherEngine
+
+      - name: Build for the simulator
+        env:
+          TMDB_SECRET: ${{ secrets.TMDB_TOKEN }}
+          TRAKT_ID_SECRET: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_SECRET_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_SECRET: ${{ secrets.MDBLIST_KEY }}
+        run: |
+          # The TMDB read token (repo secret TMDB_TOKEN) goes into the app reversed and base64'd,
+          # so it isn't sitting in the binary as plain text. Masked so it never shows in the log.
+          # The optional Trakt and MDBList keys go in the same way.
+          scramble() { if [ -n "$1" ]; then printf %s "$1" | rev | base64 | tr -d '\n'; fi; }
+          TMDB_TOKEN_SCRAMBLED=$(scramble "$TMDB_SECRET")
+          TRAKT_ID_SCRAMBLED=$(scramble "$TRAKT_ID_SECRET")
+          TRAKT_SECRET_SCRAMBLED=$(scramble "$TRAKT_SECRET_SECRET")
+          MDBLIST_SCRAMBLED=$(scramble "$MDBLIST_SECRET")
+          for value in "$TMDB_TOKEN_SCRAMBLED" "$TRAKT_ID_SCRAMBLED" "$TRAKT_SECRET_SCRAMBLED" "$MDBLIST_SCRAMBLED"; do
+            if [ -n "$value" ]; then echo "::add-mask::$value"; fi
+          done
+          xcodebuild build \
+            -project AtmosPlayer.xcodeproj \
+            -scheme AtmosPlayer \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            -skipPackageUpdates \
+            -quiet \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            TEST_MEDIA_BASE="https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/TestMedia" \
+            TMDB_TOKEN="$TMDB_TOKEN_SCRAMBLED" \
+            TRAKT_CLIENT_ID="$TRAKT_ID_SCRAMBLED" \
+            TRAKT_CLIENT_SECRET="$TRAKT_SECRET_SCRAMBLED" \
+            MDBLIST_KEY="$MDBLIST_SCRAMBLED"
+
+      - name: Shots
+        timeout-minutes: 20
+        run: |
+          pick() { xcrun simctl list devices available | grep "$1" | head -1 | grep -oE '[0-9A-F-]{36}'; }
+          lim() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          APP=build/Build/Products/Debug-iphonesimulator/AtmosPlayer.app
+          mkdir -p shots
+          run() {
+            D=$1; P=$2; shift 2
+            xcrun simctl boot "$D"; lim 240 xcrun simctl bootstatus "$D" -b || true
+            xcrun simctl ui "$D" appearance dark; xcrun simctl install "$D" $APP
+            for pair in "$@"; do
+              s=${pair%%:*}; w=${pair##*:}
+              lim 20 xcrun simctl terminate "$D" com.atmosplayer.app || true
+              lim 60 xcrun simctl launch "$D" com.atmosplayer.app -previewScreen "$s" || echo "::warning::$s launch"
+              sleep "$w"
+              lim 90 xcrun simctl io "$D" screenshot "shots/$P$s.png" || echo "::warning::$s shot"
+            done
+          }
+          xcrun simctl list devices available | grep -E "iPhone|iPad"
+          run "$(pick 'iPhone.* Pro (')" "" home:25 notch:15 notch-downloads:8 detail:20 search-results:14 settings:8 &
+          wait
+          run "$(pick 'iPad Pro')" ipad- home:25 settings:8 detail:20
+          ls -l shots
+      - name: Publish to the previews branch
+        if: always()
+        run: |
+          cd shots
+          git init -q -b previews
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Screenshots of ${{ github.sha }}" > README.md
+          git add -A
+          git commit -qm "Screenshots of ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" previews

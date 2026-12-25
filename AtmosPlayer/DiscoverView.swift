@@ -804,6 +804,7 @@ enum PreviewMode {
         case "stremio": return 2
         case "search", "search-results": return 3
         case "settings": return 4
+        case "notch-downloads": return 1
         default: return 0
         }
     }
