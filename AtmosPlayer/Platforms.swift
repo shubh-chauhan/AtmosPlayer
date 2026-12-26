@@ -82,6 +82,16 @@ struct StreamingPlatform: Identifiable, Hashable {
         .mix([onService("movie", Self.recentMovies), onService("tv", Self.recentEpisodes)])
     }
 
+    /// The same with every other title Hindi: by popularity alone a service's Hindi releases
+    /// rarely make the first page.
+    var whatsNewWithHindi: CatalogSource {
+        let hindi = ["with_original_language": "hi"]
+        return .mix([onService("movie", Self.recentMovies.merging(hindi) { _, new in new }),
+                     onService("movie", Self.recentMovies),
+                     onService("tv", Self.recentEpisodes.merging(hindi) { _, new in new }),
+                     onService("tv", Self.recentEpisodes)])
+    }
+
     /// Movies released in the last six months (and not yet to come).
     static var recentMovies: [String: String] {
         ["primary_release_date.gte": dateString(monthsAgo: 6), "primary_release_date.lte": dateString(monthsAgo: 0),

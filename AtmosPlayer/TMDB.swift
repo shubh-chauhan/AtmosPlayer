@@ -134,11 +134,11 @@ enum TMDB {
     // MARK: Response
 
     struct Details: Decodable {
-        struct Named: Decodable { let name: String? }
+        struct Named: Decodable { let id: Int?; let name: String? }
         struct Country: Decodable { let iso_3166_1: String?; let name: String? }
         struct Language: Decodable { let english_name: String?; let iso_639_1: String? }
-        struct CastMember: Decodable { let name: String?; let character: String?; let profile_path: String?; let order: Int? }
-        struct CrewMember: Decodable { let name: String?; let job: String?; let department: String?; let profile_path: String? }
+        struct CastMember: Decodable { let id: Int?; let name: String?; let character: String?; let profile_path: String?; let order: Int? }
+        struct CrewMember: Decodable { let id: Int?; let name: String?; let job: String?; let department: String?; let profile_path: String? }
         struct Credits: Decodable { let cast: [LossyElement<CastMember>]?; let crew: [LossyElement<CrewMember>]? }
         struct ExternalIDs: Decodable { let imdb_id: String?; let tvdb_id: Int? }
         struct Image: Decodable { let file_path: String?; let iso_639_1: String?; let vote_average: Double?; let width: Int? }

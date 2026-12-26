@@ -357,6 +357,27 @@ enum SelfCheck {
         let fewVotes = RecommendationRanker.score(candidate("a", [], vote: 9.5, votes: 10), profile: TasteProfile())
         let manyVotes = RecommendationRanker.score(candidate("b", [], vote: 8.2, votes: 20000), profile: TasteProfile())
         expect(manyVotes > fewVotes, "a rating from many votes beats one from few")
+
+        // Hindi films keep their share next to Hollywood's far bigger numbers.
+        func film(_ id: String, _ language: String, votes: Int, popularity: Double, genres: [String] = ["Action"]) -> Candidate {
+            var c = candidate(id, genres, vote: 7, votes: votes)
+            c.popularity = popularity
+            c.language = language
+            return c
+        }
+        var mixed = TasteProfile()
+        mixed.languages = ["en": 1, "hi": 1, "fr": 0.05]
+        expect(mixed.languageShares().map(\.code) == ["en", "hi"], "a trace of a language isn't a share")
+        let pool = (0..<20).map { film("tt-en-\($0)", "en", votes: 20000, popularity: 500) }
+            + (0..<20).map { film("tt-hi-\($0)", "hi", votes: 60, popularity: 8) }
+        let even = RecommendationRanker.rank(pool, profile: mixed, excluding: [], limit: 10)
+        expect(even.filter { $0.id.hasPrefix("tt-hi") }.count == 5, "half Hindi viewing, half Hindi titles: \(even.map(\.id))")
+        mixed.languages = ["en": 1]
+        let english = RecommendationRanker.rank(pool, profile: mixed, excluding: [], limit: 10)
+        expect(english.allSatisfy { $0.id.hasPrefix("tt-en") }, "only English viewing stays English")
+        let near = RecommendationRanker.closeness(film("a", "hi", votes: 60, popularity: 8), genres: ["Action"], year: 2020, link: 0.45)
+        let far = RecommendationRanker.closeness(film("b", "hi", votes: 60, popularity: 8, genres: ["Romance"]), genres: ["Action"], year: 1990, link: 0)
+        expect(near > far, "same genre, director and years is closer")
     }
 
     /// Search: one list, merged on IMDb id only, best match first.

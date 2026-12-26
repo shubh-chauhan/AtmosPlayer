@@ -238,6 +238,17 @@ struct TasteProfile: Equatable {
         return profile
     }
 
+    /// How your viewing divides over languages, biggest first (sums to 1; traces left out).
+    func languageShares() -> [(code: String, share: Double)] {
+        let liked = languages.filter { $0.value > 0 }
+        let total = liked.values.reduce(0, +)
+        guard total > 0 else { return [] }
+        let kept = liked.filter { $0.value / total >= 0.1 }
+        let sum = kept.values.reduce(0, +)
+        return kept.map { (code: $0.key, share: $0.value / sum) }
+            .sorted { $0.share != $1.share ? $0.share > $1.share : $0.code < $1.code }
+    }
+
     /// Favourite genres, best first.
     func topGenres(_ count: Int) -> [String] {
         genres.filter { $0.value > 0 }.sorted { $0.value > $1.value }.prefix(count).map(\.key)
@@ -280,7 +291,10 @@ enum RecommendationRanker {
     /// doesn't beat a 8.2 from twenty thousand.
     static func score(_ c: Candidate, profile: TasteProfile, now: Date = Date()) -> Double {
         let w = weights
-        let rating = (Double(c.voteCount) * c.voteAverage / 10 + 200 * 0.6) / (Double(c.voteCount) + 200)
+        // Few people outside English-language film vote on TMDB: a Hindi hit has hundreds, not
+        // tens of thousands.
+        let prior: Double = c.language == nil || c.language == "en" ? 200 : 40
+        let rating = (Double(c.voteCount) * c.voteAverage / 10 + prior * 0.6) / (Double(c.voteCount) + prior)
         let popularity = min(log10(c.popularity + 1) / 3, 1)
         let year = c.preview.releaseInfo.flatMap { Int($0.prefix(4)) }
         let thisYear = Calendar.current.component(.year, from: now)
@@ -294,8 +308,10 @@ enum RecommendationRanker {
             + w.recency * recency
     }
 
-    /// Best first, each title once, nothing in `excluding`.
-    static func rank(_ candidates: [Candidate], profile: TasteProfile, excluding: Set<String>, limit: Int) -> [MetaPreview] {
+    /// Best first, each title once, nothing in `excluding`. Balanced: languages take turns by how
+    /// much of your viewing each is, so Hollywood's far larger numbers don't fill every place.
+    static func rank(_ candidates: [Candidate], profile: TasteProfile, excluding: Set<String>, limit: Int,
+                     balanced: Bool = true) -> [MetaPreview] {
         var merged: [String: Candidate] = [:]
         for c in candidates where !excluding.contains(c.preview.id) {
             if var existing = merged[c.preview.id] {
@@ -305,11 +321,51 @@ enum RecommendationRanker {
                 merged[c.preview.id] = c
             }
         }
-        return merged.values
+        let ranked = merged.values
             .map { ($0, score($0, profile: profile)) }
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.preview.id < $1.0.preview.id }
-            .prefix(limit)
-            .map(\.0.preview)
+            .map(\.0)
+        let shares = profile.languageShares()
+        let list = balanced && shares.count > 1 ? balance(ranked, shares: shares, limit: limit) : ranked
+        return list.prefix(limit).map(\.preview)
+    }
+
+    /// Takes the next best title of whichever language is furthest behind its share.
+    static func balance(_ ranked: [Candidate], shares: [(code: String, share: Double)], limit: Int) -> [Candidate] {
+        let codes = Set(shares.map(\.code))
+        var groups = shares.map { entry in (share: entry.share, items: ranked.filter { $0.language == entry.code }, taken: 0) }
+        groups.append((share: 0.1, items: ranked.filter { !codes.contains($0.language ?? "") }, taken: 0))
+        var out: [Candidate] = []
+        while out.count < limit {
+            var pick: Int?
+            var furthest = -Double.infinity
+            for (index, group) in groups.enumerated() where group.taken < group.items.count {
+                let behind = group.share * Double(out.count + 1) - Double(group.taken)
+                if behind > furthest {
+                    furthest = behind
+                    pick = index
+                }
+            }
+            guard let pick else { break }
+            out.append(groups[pick].items[groups[pick].taken])
+            groups[pick].taken += 1
+        }
+        return out
+    }
+
+    /// How close a title is to the one whose page is open: 0…1. `link` is what ties them
+    /// besides genre (TMDB links them, same director, same stars).
+    static func closeness(_ c: Candidate, genres: Set<String>, year: Int?, link: Double) -> Double {
+        let own = Set(c.preview.genres)
+        let union = own.union(genres).count
+        let overlap = union == 0 ? 0 : Double(own.intersection(genres).count) / Double(union)
+        let rating = (Double(c.voteCount) * c.voteAverage / 10 + 40 * 0.6) / (Double(c.voteCount) + 40)
+        let theirs = c.preview.releaseInfo.flatMap { Int($0.prefix(4)) }
+        var near = 0.5
+        if let year, let theirs { near = 1 - min(Double(abs(year - theirs)) / 25, 1) }
+        let popularity = min(log10(c.popularity + 1) / 2, 1)
+        let tie = 0.35 * overlap + 0.35 * min(link, 1)
+        return tie + 0.15 * rating + 0.1 * near + 0.05 * popularity
     }
 }
 
@@ -351,7 +407,7 @@ final class Recommender: ObservableObject {
         let abandoned = ViewingLog.shared.abandoned(watch.entries)
         let signals = TasteSignals.collect(records: WatchedStore.shared.records, watching: watch.entries,
                                            list: favorites.items, library: library, abandoned: abandoned)
-        let key = signals.prefix(30).map(\.metaId).joined(separator: ",")
+        let key = HomeCinema.choice + "|" + signals.prefix(30).map(\.metaId).joined(separator: ",")
         if !force, key == lastKey, let lastBuild, Date().timeIntervalSince(lastBuild) < 6 * 3600 { return }
         guard !signals.isEmpty else {
             rows = []
@@ -378,7 +434,14 @@ final class Recommender: ObservableObject {
                 extras[id] = more
             }
         }
-        let profile = TasteProfile.build(signals, metas: metas, extras: extras)
+        var profile = TasteProfile.build(signals, metas: metas, extras: extras)
+        // Remembered for Home, which then leads with Indian titles on its own.
+        let indianShare = profile.languageShares().filter { HomeCinema.indianLanguages.contains($0.code) }.reduce(0) { $0 + $1.share }
+        UserDefaults.standard.set(indianShare >= 0.4, forKey: HomeCinema.learnedKey)
+        if HomeCinema.indianFirst, !profile.isEmpty {
+            // Asked for in Settings: as much as your favourite language; worked out: half that.
+            profile.languages["hi"] = max(profile.languages["hi"] ?? 0, HomeCinema.choice == "indian" ? 1 : 0.5)
+        }
         self.profile = profile
 
         // Already seen or under way: never recommended.
@@ -388,34 +451,58 @@ final class Recommender: ObservableObject {
         // Candidates.
         let seeds = Array(known.filter { $0.weight >= 1 }.prefix(3))
         var bySeed: [String: [Candidate]] = [:]
+        // Seeds not in English, whose titles come in order of closeness already.
+        var ordered = Set<String>()
         for seed in seeds {
-            bySeed[seed.metaId] = await Self.related(seed.metaId, "recommendations")
+            if let own = await Self.sameLanguage(seed.metaId) {
+                bySeed[seed.metaId] = own
+                ordered.insert(seed.metaId)
+            } else {
+                bySeed[seed.metaId] = await Self.related(seed.metaId, "recommendations")
+            }
         }
         var fromFavorites: [Candidate] = []
         for ref in favorites.items.prefix(3) where MetaResolver.mappable(ref.id) {
-            fromFavorites += await Self.related(ref.id, "similar")
+            if let own = await Self.sameLanguage(ref.id) {
+                fromFavorites += own
+            } else {
+                fromFavorites += await Self.related(ref.id, "similar")
+            }
         }
         let top = profile.topGenres(2)
         let kind = profile.seriesShare > 0.6 ? "tv" : "movie"
         let genreIds = TMDBGenres.ids(top, tv: kind == "tv")
         var popular: [Candidate] = []
         var gems: [Candidate] = []
-        if !genreIds.isEmpty {
-            popular = await TMDBCatalog.candidates("/discover/\(kind)", [
-                "with_genres": genreIds, "sort_by": "popularity.desc", "vote_count.gte": "300",
-            ], page: 1, kind: kind)
-            gems = await TMDBCatalog.candidates("/discover/\(kind)", [
-                "with_genres": genreIds, "sort_by": "vote_average.desc", "vote_average.gte": "7",
-                "vote_count.gte": "100", "vote_count.lte": "1500",
-            ], page: 1, kind: kind)
+        // Each language you watch is asked for by itself, with vote counts to suit it: one list for
+        // the whole world is nearly all English. Only English (or unknown): as one list.
+        let shares = profile.languageShares().prefix(3).map(\.code)
+        let languages: [String?] = shares.isEmpty || shares == ["en"] ? [nil] : shares.map { Optional($0) }
+        func query(_ language: String?, _ base: [String: String]) -> [String: String] {
+            guard let language else { return base }
+            return base.merging(["with_original_language": language]) { _, new in new }
+        }
+        for language in languages where !genreIds.isEmpty {
+            let big = language == nil || language == "en"
+            popular += await TMDBCatalog.candidates("/discover/\(kind)", query(language, [
+                "with_genres": genreIds, "sort_by": "popularity.desc", "vote_count.gte": big ? "300" : "15",
+            ]), page: 1, kind: kind)
+            gems += await TMDBCatalog.candidates("/discover/\(kind)", query(language, [
+                "with_genres": genreIds, "sort_by": "vote_average.desc", "vote_average.gte": big ? "7" : "6.7",
+                "vote_count.gte": big ? "100" : "12", "vote_count.lte": big ? "1500" : "150",
+            ]), page: 1, kind: kind)
         }
         // Something new: well-loved titles in genres you rarely watch.
         let liked = Set(profile.topGenres(5))
         let fresh = TMDBGenres.movie.compactMap { $0.value.first }.filter { !liked.contains($0) && (profile.genres[$0] ?? 0) >= 0 }
         let freshIds = TMDBGenres.ids(Array(fresh.sorted().prefix(4)), tv: false)
-        let newToYou = freshIds.isEmpty ? [] : await TMDBCatalog.candidates("/discover/movie", [
-            "with_genres": freshIds, "sort_by": "vote_average.desc", "vote_count.gte": "2000",
-        ], page: 1, kind: "movie")
+        var newToYou: [Candidate] = []
+        for language in languages where !freshIds.isEmpty {
+            newToYou += await TMDBCatalog.candidates("/discover/movie", query(language, [
+                "with_genres": freshIds, "sort_by": "vote_average.desc",
+                "vote_count.gte": language == nil || language == "en" ? "2000" : "100",
+            ]), page: 1, kind: "movie")
+        }
 
         // Trakt's own picks for you, when connected.
         let traktPicks = await Self.traktCandidates()
@@ -442,7 +529,16 @@ final class Recommender: ObservableObject {
         }
         if let seed = seeds.first, let pool = bySeed[seed.metaId] {
             let name = metas[seed.metaId]?.name ?? seed.name
-            if !name.isEmpty { add("because-\(seed.metaId)", "Because You Watched \(name)", .poster, pool) }
+            if ordered.contains(seed.metaId) {
+                let items = pool.map(\.preview).filter { !exclude.contains($0.id) }
+                if !name.isEmpty, items.count >= 6 {
+                    built.append(HomeSection(id: "because-\(seed.metaId)", title: "Because You Watched \(name)",
+                                             style: .poster, items: Array(items.prefix(20))))
+                    shown.formUnion(items.prefix(10).map(\.id))
+                }
+            } else if !name.isEmpty {
+                add("because-\(seed.metaId)", "Because You Watched \(name)", .poster, pool)
+            }
         }
         add("like-favorites", "More Like Your Favorites", .poster, fromFavorites)
         add("gems-for-you", "Hidden Gems For You", .poster, gems)
@@ -498,15 +594,93 @@ final class Recommender: ObservableObject {
             .map { var c = $0; c.seeds = [imdb]; return c }
     }
 
-    /// "More Like This" on a title page: TMDB's recommendations and similar titles, ranked for
-    /// you, leaving out what you've seen. Empty without TMDB (the page then uses Cinemeta's).
-    func similar(to meta: StremioMeta) async -> [MetaPreview] {
-        guard TMDB.isConfigured, MetaResolver.mappable(meta.id) else { return [] }
+    /// Titles like one that isn't in English, closest first; nil for an English one (or without an
+    /// answer). TMDB's own lists go by genre and keyword and are mostly Hollywood whatever the
+    /// title, so films in the same language are looked up too: same genres, director and stars.
+    private static func sameLanguage(_ id: String) async -> [Candidate]? {
+        guard let ref = await MetaResolver.tmdbRef(for: id), let details = await TMDB.details(ref),
+              let language = details.original_language, !language.isEmpty, language != "en" else { return nil }
+        let kind = ref.kind.rawValue
+        let genreIds = (details.genres ?? []).compactMap(\.value?.id)
+        let stars = (details.credits?.cast ?? []).compactMap(\.value)
+            .sorted { ($0.order ?? .max) < ($1.order ?? .max) }.prefix(3).compactMap(\.id)
+        let directors = (details.credits?.crew ?? []).compactMap(\.value).filter { $0.job == "Director" }.prefix(2).compactMap(\.id)
+
+        func find(_ extra: [String: String]?) async -> [Candidate] {
+            guard let extra else { return [] }
+            var query = ["with_original_language": language, "sort_by": "popularity.desc",
+                         "vote_count.gte": kind == "tv" ? "2" : "5", "include_adult": "false"]
+            query.merge(extra) { _, new in new }
+            return await TMDBCatalog.candidates("/discover/\(kind)", query, page: 1, kind: kind)
+        }
+        func joined(_ ids: [Int], _ separator: String) -> String { ids.map(String.init).joined(separator: separator) }
+
+        // "," asks for all of them, "|" for any. TMDB can look films up by person, series not.
+        let film = kind == "movie"
+        let bothGenres: [String: String]? = genreIds.isEmpty ? nil : ["with_genres": joined(Array(genreIds.prefix(2)), ",")]
+        let someGenre: [String: String]? = genreIds.isEmpty ? [:] : ["with_genres": joined(genreIds, "|")]
+        let director: [String: String]? = film && !directors.isEmpty ? ["with_crew": joined(directors, "|")] : nil
+        let cast: [String: String]? = film && !stars.isEmpty ? ["with_cast": joined(stars, "|")] : nil
+        async let recommended = related(id, "recommendations")
+        async let similar = related(id, "similar")
+        async let sameGenres = find(bothGenres)
+        async let anyGenre = find(someGenre)
+        async let byDirector = find(director)
+        async let byStars = find(cast)
+        let lists: [([Candidate], Double)] = await [
+            (recommended, 0.5), (similar, 0.15), (sameGenres, 0), (anyGenre, 0), (byDirector, 0.45), (byStars, 0.35),
+        ]
+
+        var found: [String: Candidate] = [:]
+        var links: [String: Double] = [:]
+        for (list, link) in lists {
+            for candidate in list where candidate.preview.id != id {
+                found[candidate.preview.id] = found[candidate.preview.id] ?? candidate
+                links[candidate.preview.id, default: 0] += link
+            }
+        }
+        guard !found.isEmpty else { return nil }
+
+        let genres = Set(TMDBGenres.names(genreIds, tv: kind == "tv"))
+        let year = Int((details.release_date ?? details.first_air_date ?? "").prefix(4))
+        // The same language, then its neighbours (Tamil, Telugu… for Hindi). Anything else only
+        // when TMDB itself recommends it and there is little of the rest.
+        func tier(_ c: Candidate) -> Int {
+            if c.language == language { return 0 }
+            let family = HomeCinema.indianLanguages
+            return family.contains(language) && family.contains(c.language ?? "") ? 1 : 2
+        }
+        let ranked = found.values
+            .map { (item: $0, tier: tier($0),
+                    score: RecommendationRanker.closeness($0, genres: genres, year: year, link: links[$0.preview.id] ?? 0)) }
+            .sorted {
+                if $0.tier != $1.tier { return $0.tier < $1.tier }
+                return $0.score != $1.score ? $0.score > $1.score : $0.item.preview.id < $1.item.preview.id
+            }
+        let near = ranked.filter { $0.tier < 2 }
+        let list = near.count >= 6 ? near : near + ranked.filter { $0.tier == 2 && (links[$0.item.preview.id] ?? 0) >= 0.5 }
+        return list.map { entry in
+            var candidate = entry.item
+            candidate.seeds = [id]
+            return candidate
+        }
+    }
+
+    /// "More Like This" on a title page, leaving out what you've seen. A title that isn't in
+    /// English gets films in its own language (`sameLanguage`); an English one TMDB's
+    /// recommendations and similar titles, ranked for you. Empty without TMDB (the page then
+    /// uses Cinemeta's).
+    func similar(to meta: StremioMeta) async -> (items: [MetaPreview], sameLanguage: Bool) {
+        guard TMDB.isConfigured, MetaResolver.mappable(meta.id) else { return ([], false) }
+        if let own = await Self.sameLanguage(meta.id) {
+            let seen = Set(WatchedStore.shared.records.filter(\.value.seen).keys)
+            return (Array(own.map(\.preview).filter { !seen.contains($0.id) }.prefix(20)), true)
+        }
         async let recommended = Self.related(meta.id, "recommendations")
         async let similar = Self.related(meta.id, "similar")
         let pool = await recommended + similar
         var exclude = Set(WatchedStore.shared.records.filter(\.value.seen).keys)
         exclude.insert(meta.id)
-        return RecommendationRanker.rank(pool, profile: profile, excluding: exclude, limit: 20)
+        return (RecommendationRanker.rank(pool, profile: profile, excluding: exclude, limit: 20, balanced: false), false)
     }
 }

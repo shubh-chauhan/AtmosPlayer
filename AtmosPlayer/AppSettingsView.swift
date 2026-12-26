@@ -109,6 +109,7 @@ struct AppSettingsView: View {
     /// Observed, so the count updates as waiting writes are sent.
     @ObservedObject private var pending = PendingWrites.shared
     @AppStorage(TMDB.regionKey) private var region = ""
+    @AppStorage(HomeCinema.key) private var cinema = ""
     private static let regions = ["US", "GB", "IN", "CA", "AU", "IE", "DE", "FR", "ES", "IT", "NL", "SE", "NO", "DK", "BR", "MX", "JP", "KR"]
 
     private var downloadFooter: String {
@@ -249,6 +250,19 @@ struct AppSettingsView: View {
 
                 if TMDB.isConfigured {
                     Section {
+                        Picker("Show first", selection: $cinema) {
+                            Text("Automatic").tag("")
+                            Text("Indian Cinema").tag("indian")
+                            Text("Hollywood").tag("world")
+                        }
+                        .onChange(of: cinema) { Task { await HomeFeed.shared.load(force: true) } }
+                    } header: {
+                        Text("Home & Recommendations")
+                    } footer: {
+                        Text("Indian Cinema puts Bollywood and South Indian titles at the top of Home and gives them more of your recommendations. Automatic follows your region, your \(Device.name)'s languages and what you watch.")
+                    }
+
+                    Section {
                         Picker("Region", selection: $region) {
                             Text("Automatic (\(Locale.current.region?.identifier ?? "US"))").tag("")
                             ForEach(Self.regions, id: \.self) { code in
@@ -312,7 +326,7 @@ struct AppSettingsView: View {
 
     private var menuChoices: [String] {
         ["\(skipSeconds)", "\(nextCountdown)", "\(audioLanguage)", "\(toneMapPeak)", "\(subtitleLanguage)",
-         "\(subtitleColor)", region]
+         "\(subtitleColor)", region, cinema]
     }
 
     private var atmosOnly: Binding<Bool> {

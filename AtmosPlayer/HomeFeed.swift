@@ -116,6 +116,32 @@ enum HomeDiskCache {
     static func load(for url: URL) -> Data? { try? Data(contentsOf: file(url)) }
 }
 
+// MARK: - Which cinema leads
+
+/// Whether Indian titles come first on Home: chosen in Settings, else worked out from the region,
+/// the device's languages and what you watch.
+enum HomeCinema {
+    static let key = "home.cinema"
+    /// Set by the recommender when much of what you watch is Indian.
+    static let learnedKey = "home.cinema.learned"
+    static let indianLanguages: Set<String> = ["hi", "ta", "te", "ml", "kn", "pa", "bn", "mr", "gu"]
+
+    /// "" automatic, "indian", "world".
+    static var choice: String { UserDefaults.standard.string(forKey: key) ?? "" }
+
+    static var indianFirst: Bool {
+        switch choice {
+        case "indian": return true
+        case "world": return false
+        default:
+            return TMDB.region == "IN" || UserDefaults.standard.bool(forKey: learnedKey)
+                || Locale.preferredLanguages.contains { language in
+                    indianLanguages.contains(language.split(separator: "-").first.map(String.init) ?? "")
+                }
+        }
+    }
+}
+
 // MARK: - Feed
 
 /// One row of Home.
@@ -214,8 +240,43 @@ final class HomeFeed: ObservableObject {
     private static func newOn(_ platforms: ArraySlice<StreamingPlatform>, hero: Bool) -> [Spec] {
         platforms.map { platform in
             Spec(id: "new-on-\(platform.id)", title: "New on \(platform.name)", style: .wide,
-                 source: platform.whatsNew, hero: hero)
+                 source: HomeCinema.indianFirst ? platform.whatsNewWithHindi : platform.whatsNew, hero: hero)
         }
+    }
+
+    /// Whole catalogs for the browse tiles.
+    static var bollywood: CatalogSource { discover("movie", ["with_original_language": "hi", "vote_count.gte": "10"]) }
+    static var southIndian: CatalogSource { discover("movie", ["with_original_language": "ta|te|ml|kn", "vote_count.gte": "10"]) }
+
+    private static var topBollywood: Spec {
+        Spec(id: "top-bollywood", title: "Top 10 in Bollywood", style: .ranked,
+             source: discover("movie", ["with_original_language": "hi", "vote_count.gte": "5",
+                                        "primary_release_date.gte": Self.monthsAgo(12),
+                                        "primary_release_date.lte": Self.today]), hero: true)
+    }
+
+    /// Hindi films by genre, when Indian titles lead: the general genre rows are all Hollywood,
+    /// because TMDB ranks by worldwide popularity.
+    private static var hindiGenreSpecs: [Spec] {
+        [("action", "Bollywood Action", "28"), ("thriller", "Hindi Thrillers & Crime", "53|80"),
+         ("comedy", "Bollywood Comedies", "35"), ("romance", "Bollywood Romance", "10749"),
+         ("drama", "Hindi Dramas", "18")].map { id, title, genres in
+            Spec(id: "hindi-\(id)", title: title, style: .poster,
+                 source: discover("movie", ["with_original_language": "hi", "with_genres": genres, "vote_count.gte": "20"]))
+        }
+    }
+
+    private static var indianLibrarySpecs: [Spec] {
+        [
+            Spec(id: "bollywood-classics", title: "Bollywood Classics", style: .poster,
+                 source: discover("movie", ["with_original_language": "hi", "sort_by": "vote_average.desc",
+                                            "vote_count.gte": "300"])),
+            Spec(id: "hindi-series", title: "Hindi Series", style: .poster,
+                 source: discover("tv", ["with_original_language": "hi", "vote_count.gte": "15"])),
+            Spec(id: "south-indian", title: "South Indian Blockbusters", style: .poster,
+                 source: discover("movie", ["with_original_language": "ta|te|ml|kn", "vote_count.gte": "60",
+                                            "primary_release_date.gte": Self.yearsAgo(5)])),
+        ]
     }
 
     /// What's new in Indian cinema and TV: Hindi first, then the South's industries.
@@ -253,17 +314,24 @@ final class HomeFeed: ObservableObject {
 
     static var tmdbTopSpecs: [Spec] {
         let platforms = StreamingPlatform.here()
-        // Where you are decides which comes first: in India, Indian titles lead.
-        let local = TMDB.region == "IN" ? indianSpecs + hollywoodSpecs : hollywoodSpecs + indianSpecs
-        return [
+        let indian = HomeCinema.indianFirst
+        // The first two rows show right under Continue Watching.
+        var list: [Spec] = indian ? [topBollywood, indianSpecs[0]] : []
+        let local: [Spec] = indian ? Array(indianSpecs.dropFirst()) + hollywoodSpecs : hollywoodSpecs + indianSpecs
+        list += [
             Spec(id: "trending", title: "Trending Worldwide", style: .wide, source: .tmdbTrending(media: "all", window: "week"), hero: true),
-        ] + newOn(platforms.prefix(3), hero: true) + [
+        ]
+        list += newOn(platforms.prefix(3), hero: true)
+        list += [
             Spec(id: "top-movies", title: "Top 10 Movies Today", style: .ranked, source: .cinemeta(type: "movie", id: "top", genre: nil), hero: true),
             Spec(id: "top-series", title: "Top 10 Series Today", style: .ranked, source: .cinemeta(type: "series", id: "top", genre: nil), hero: true),
-        ] + local + [
+        ]
+        list += local
+        list += [
             Spec(id: "popular-movies", title: "Popular Movies", style: .poster, source: .tmdbList(kind: "movie", list: "popular")),
             Spec(id: "popular-series", title: "Popular Series", style: .poster, source: .tmdbList(kind: "tv", list: "popular")),
         ]
+        return list
     }
 
     private static var today: String {
@@ -279,7 +347,9 @@ final class HomeFeed: ObservableObject {
 
     static var tmdbRestSpecs: [Spec] {
         let today = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
-        var list: [Spec] = [
+        let indian = HomeCinema.indianFirst
+        var list: [Spec] = indian ? indianLibrarySpecs + hindiGenreSpecs : []
+        list += [
             Spec(id: "acclaimed-movies", title: "Critically Acclaimed Movies", style: .wide, source: .tmdbList(kind: "movie", list: "top_rated")),
             Spec(id: "acclaimed-series", title: "Critically Acclaimed Series", style: .wide, source: .tmdbList(kind: "tv", list: "top_rated")),
             // Well rated, but seen by few: fewer votes than a hit gets.
@@ -303,14 +373,9 @@ final class HomeFeed: ObservableObject {
             Spec(id: "g-scifi", title: "Sci-Fi & Fantasy", style: .poster, source: discover("movie", ["with_genres": "878|14"])),
             Spec(id: "g-crime", title: "Crime & Thriller", style: .poster, source: discover("movie", ["with_genres": "80|53"])),
             Spec(id: "g-action", title: "Action & Adventure", style: .poster, source: discover("movie", ["with_genres": "28|12"])),
-            Spec(id: "bollywood-classics", title: "Bollywood Classics", style: .poster,
-                 source: discover("movie", ["with_original_language": "hi", "sort_by": "vote_average.desc",
-                                            "vote_count.gte": "300"])),
-            Spec(id: "hindi-series", title: "Hindi Series", style: .poster,
-                 source: discover("tv", ["with_original_language": "hi", "vote_count.gte": "15"])),
-            Spec(id: "south-indian", title: "South Indian Blockbusters", style: .poster,
-                 source: discover("movie", ["with_original_language": "ta|te|ml|kn", "vote_count.gte": "60",
-                                            "primary_release_date.gte": Self.yearsAgo(5)])),
+        ]
+        if !indian { list += indianLibrarySpecs }
+        list += [
             Spec(id: "international", title: "International Cinema", style: .wide,
                  source: discover("movie", ["with_origin_country": "KR|JP|FR|ES|IN|IT|DE|DK|SE|MX|BR|CN|HK",
                                             "vote_count.gte": "500", "sort_by": "vote_average.desc"])),

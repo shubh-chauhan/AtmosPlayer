@@ -17,6 +17,7 @@ struct HomeScreen: View {
     @ObservedObject private var watchedMarks = WatchedStore.shared
 
     @State private var path = NavigationPath()
+    @AppStorage(HomeCinema.key) private var cinema = ""
     /// Title pages zoom out of the card tapped.
     @Namespace private var zoom
     @State private var startingId: String?
@@ -234,7 +235,7 @@ struct HomeScreen: View {
     }
 
     private var tasteKey: String {
-        "\(watch.entries.first?.id ?? "")|\(watch.entries.count)|\(favorites.items.count)|\(account.library.count)"
+        "\(watch.entries.first?.id ?? "")|\(watch.entries.count)|\(favorites.items.count)|\(account.library.count)|\(cinema)"
     }
 
     private var followedKey: String {
@@ -1003,7 +1004,26 @@ struct GenreBrowser: View {
         let name: String
         let symbol: String
         let colors: [Color]
+        /// Set for the tiles that aren't one of Cinemeta's genres.
+        var source: CatalogSource? = nil
         var id: String { name }
+
+        var route: CatalogRoute {
+            source.map { CatalogRoute(title: name, type: "", catalogId: "", source: $0) }
+                ?? CatalogRoute(title: name, type: "movie", catalogId: "top", genre: name, allowsTypeSwitch: true)
+        }
+    }
+
+    /// Bollywood and the South first where Indian titles lead, else at the end.
+    private var tiles: [Genre] {
+        guard TMDB.isConfigured else { return genres }
+        let indian = [
+            Genre(name: "Bollywood", symbol: "film.stack.fill", colors: [Color(red: 0.8, green: 0.15, blue: 0.35), Color(red: 0.98, green: 0.6, blue: 0.15)],
+                  source: HomeFeed.bollywood),
+            Genre(name: "South Indian", symbol: "film.fill", colors: [Color(red: 0.05, green: 0.4, blue: 0.4), Color(red: 0.9, green: 0.65, blue: 0.2)],
+                  source: HomeFeed.southIndian),
+        ]
+        return HomeCinema.indianFirst ? indian + genres : genres + indian
     }
 
     private let genres: [Genre] = [
@@ -1035,9 +1055,8 @@ struct GenreBrowser: View {
                 .padding(.horizontal, Device.margin)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 10) {
-                    ForEach(genres) { genre in
-                        NavigationLink(value: CatalogRoute(title: genre.name, type: "movie", catalogId: "top",
-                                                           genre: genre.name, allowsTypeSwitch: true)) {
+                    ForEach(tiles) { genre in
+                        NavigationLink(value: genre.route) {
                             tile(genre)
                         }
                         .buttonStyle(CardButtonStyle())

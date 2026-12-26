@@ -409,8 +409,9 @@ enum SimilarTitles {
     /// Popular titles of the same kind sharing its genres: both main genres first, then the first.
     static func find(for meta: StremioMeta) async -> [MetaPreview] {
         // With TMDB: its recommendations and similar titles, ranked for you.
-        let personal = await Recommender.shared.similar(to: meta)
-        if personal.count >= 6 { return personal }
+        let (personal, sameLanguage) = await Recommender.shared.similar(to: meta)
+        // A short row in the title's own language beats a full one of unrelated Hollywood hits.
+        if personal.count >= (sameLanguage ? 3 : 6) { return personal }
         guard let first = meta.genres.first else { return [] }
         let type = meta.type == "series" ? "series" : "movie"
         let pool = await Cinemeta.catalog(type: type, id: "top", genre: first)
