@@ -416,6 +416,7 @@ struct DownloadsSection: View {
         case .done:
             if let url = store.fileURL(entry) {
                 guard !opening else { return }
+                Haptics.play()
                 opening = true
                 Task {
                     let queue = await QuickPlay.queue(after: entry.video, addons: addons)
@@ -424,10 +425,15 @@ struct DownloadsSection: View {
                     coordinator.play(DownloadPlayback.item(entry, url: url, queue: queue))
                 }
             } else {
+                Haptics.button()
                 store.retry(entry)
             }
-        case .failed: store.retry(entry)
-        case .downloading: store.setPaused(entry.paused != true, entry)
+        case .failed:
+            Haptics.button()
+            store.retry(entry)
+        case .downloading:
+            Haptics.button()
+            store.setPaused(entry.paused != true, entry)
         }
     }
 
@@ -445,6 +451,7 @@ extension View {
         return self
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button(role: .destructive) {
+                    Haptics.removed()
                     withAnimation { DownloadStore.shared.remove(entry) }
                 } label: {
                     Label(title, systemImage: entry.phase == .downloading ? "xmark" : "trash")
@@ -453,16 +460,21 @@ extension View {
             }
             .contextMenu {
                 if entry.phase == .failed {
-                    Button("Retry", systemImage: "arrow.clockwise") { DownloadStore.shared.retry(entry) }
+                    Button("Retry", systemImage: "arrow.clockwise") {
+                        Haptics.button()
+                        DownloadStore.shared.retry(entry)
+                    }
                 }
                 if entry.phase == .downloading {
                     let paused = entry.paused == true
                     Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") {
+                        Haptics.button()
                         DownloadStore.shared.setPaused(!paused, entry)
                     }
                 }
                 Button(entry.phase == .downloading ? "Cancel Download" : "Delete Download",
                        systemImage: "trash", role: .destructive) {
+                    Haptics.removed()
                     withAnimation { DownloadStore.shared.remove(entry) }
                 }
             }

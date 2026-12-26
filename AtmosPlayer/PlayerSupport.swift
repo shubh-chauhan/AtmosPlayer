@@ -148,7 +148,10 @@ struct SidePanelContainer<Content: View>: View {
                     HStack {
                         Text(title).font(.headline)
                         Spacer()
-                        Button(action: onClose) {
+                        Button {
+                            Haptics.button()
+                            onClose()
+                        } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 14, weight: .bold))
                                 .frame(width: 32, height: 32)
@@ -307,7 +310,7 @@ struct TrackPickerPanel: View {
                 }
                 .padding(.horizontal, 10)
                 if subtitleOffset != 0 {
-                    Button("Reset timing") { subtitleOffset = 0 }
+                    Button("Reset timing") { Haptics.select(); subtitleOffset = 0 }
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.top, 4)
@@ -318,6 +321,7 @@ struct TrackPickerPanel: View {
                 PanelSectionHeader(title: "Online subtitles")
                 ForEach(groupedOnline, id: \.language) { group in
                     Button {
+                        Haptics.select()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             if expanded.contains(group.language) {
                                 expanded.remove(group.language)

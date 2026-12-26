@@ -299,6 +299,7 @@ struct StreamFilterBar: View {
                 }
                 if !selected.isEmpty {
                     Button("Clear") {
+                        Haptics.removed()
                         withAnimation(.snappy) { selected = [] }
                     }
                     .font(.footnote.weight(.semibold))
@@ -328,6 +329,7 @@ struct StreamFilterBar: View {
             }
         }
         .padding(.vertical, 6)
+        .sensoryFeedback(.selection, trigger: sort)
     }
 
     private func chip(_ value: StreamFilter) -> some View {
@@ -337,7 +339,7 @@ struct StreamFilterBar: View {
             withAnimation(.snappy) {
                 if on { selected.remove(value) } else { selected.insert(value) }
             }
-            UISelectionFeedbackGenerator().selectionChanged()
+            Haptics.select()
         } label: {
             HStack(spacing: 4) {
                 if on { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }

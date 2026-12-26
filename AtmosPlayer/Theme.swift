@@ -41,7 +41,7 @@ private struct BrandSwitch: View {
     var body: some View {
         Button {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { configuration.isOn.toggle() }
-            UISelectionFeedbackGenerator().selectionChanged()
+            Haptics.select()
         } label: {
             HStack(spacing: 12) {
                 configuration.label
@@ -127,7 +127,7 @@ struct GlassPressButtonStyle: ButtonStyle {
     }
 }
 
-/// The player's haptics. The generators are kept and warmed up: one made at the moment of the tap
+/// The app's haptics, one kind of touch per kind of action. The generators are kept and warmed up: one made at the moment of the tap
 /// has to wake the Taptic Engine first, so it is felt late or not at all.
 @MainActor
 enum Haptics {
@@ -136,6 +136,7 @@ enum Haptics {
     private static let soft = UIImpactFeedbackGenerator(style: .soft)
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
     private static let choice = UISelectionFeedbackGenerator()
+    private static let outcome = UINotificationFeedbackGenerator()
 
     /// Call when a tap is likely next (the controls came up).
     static func prepare() {
@@ -143,11 +144,11 @@ enum Haptics {
         light.prepare()
     }
 
-    /// Play and pause, and holding for 2x.
+    /// Something starts playing; play and pause; holding for 2x.
     static func play() { fire(medium, 1) }
     /// A skip.
     static func skip() { fire(light, 0.8) }
-    /// A button.
+    /// A button, or a page opening.
     static func button() { fire(light, 0.5) }
     /// Something taken hold of or let go: the timeline, 2x, fill and fit.
     static func grab() { fire(soft, 0.7) }
@@ -157,6 +158,22 @@ enum Haptics {
     static func select() {
         choice.selectionChanged()
         choice.prepare()
+    }
+
+    /// It worked: added, installed, signed in.
+    static func success() { notify(.success) }
+    /// It didn't.
+    static func error() { notify(.error) }
+    /// Something was cleared or signed out.
+    static func warning() { notify(.warning) }
+    /// One thing taken off a list.
+    static func removed() { fire(rigid, 0.7) }
+    /// A mark that goes on (My List, watched) is confirmed; taking it off is only a tap.
+    static func mark(_ on: Bool) { if on { success() } else { button() } }
+
+    private static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        outcome.notificationOccurred(type)
+        outcome.prepare()
     }
 
     private static func fire(_ generator: UIImpactFeedbackGenerator, _ intensity: CGFloat) {

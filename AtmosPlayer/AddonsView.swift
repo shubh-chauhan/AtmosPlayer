@@ -34,6 +34,7 @@ struct AddonsView: View {
                     HStack {
                         Button("Paste") {
                             if let pasted = UIPasteboard.general.string {
+                                Haptics.select()
                                 link = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                         }
@@ -60,7 +61,7 @@ struct AddonsView: View {
                     ForEach(addons.addons) { addon in
                         AddonRow(addon: addon)
                     }
-                    .onDelete { addons.remove(at: $0) }
+                    .onDelete { Haptics.removed(); addons.remove(at: $0) }
                     .onMove { addons.move(from: $0, to: $1) }
                 } header: {
                     Text("Installed")
@@ -101,6 +102,7 @@ struct AddonsView: View {
             HStack {
                 Button("Paste") {
                     if let pasted = UIPasteboard.general.string {
+                        Haptics.select()
                         serverDraft = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 }
@@ -120,6 +122,7 @@ struct AddonsView: View {
             }
             if !serverURL.isEmpty {
                 Button("Remove Server", role: .destructive) {
+                    Haptics.removed()
                     serverURL = ""
                     serverDraft = ""
                     serverStatus = nil
@@ -136,6 +139,7 @@ struct AddonsView: View {
     private func saveServer() async {
         dismissKeyboard()
         guard let normalized = StreamingServer.normalize(serverDraft) else {
+            Haptics.error()
             serverOK = false
             serverStatus = "That isn't a valid address."
             return
@@ -145,9 +149,11 @@ struct AddonsView: View {
         checkingServer = true
         defer { checkingServer = false }
         if let problem = await StreamingServer.check(normalized) {
+            Haptics.error()
             serverOK = false
             serverStatus = "Saved, but the server didn't answer: \(problem)"
         } else {
+            Haptics.success()
             serverOK = true
             serverStatus = "Connected. Torrent streams will play through this server."
         }
@@ -176,6 +182,7 @@ struct AddonsView: View {
                     if account.syncing { ProgressView() }
                 }
                 Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
+                    Haptics.button()
                     Task { await account.sync(addons: addons, watch: watch) }
                 }
                 .disabled(account.syncing)
@@ -183,9 +190,10 @@ struct AddonsView: View {
                 if let error = account.lastError {
                     Text(error).font(.footnote).foregroundStyle(.red)
                 }
-                Button("Sign Out", role: .destructive) { account.signOut() }
+                Button("Sign Out", role: .destructive) { Haptics.warning(); account.signOut() }
             } else {
                 Button {
+                    Haptics.button()
                     showSignIn = true
                 } label: {
                     Label("Sign in with Stremio", systemImage: "person.crop.circle.badge.plus")
@@ -214,10 +222,12 @@ struct AddonsView: View {
             let name = try await addons.install(link)
             status = "Installed \(name)."
             statusIsError = false
+            Haptics.success()
             link = ""
         } catch {
             status = "Could not install: \(error.localizedDescription)"
             statusIsError = true
+            Haptics.error()
         }
     }
 }
@@ -318,10 +328,12 @@ struct StremioSignInView: View {
         do {
             try await account.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password)
             password = ""
+            Haptics.success()
             dismiss()
             await account.sync(addons: addons, watch: watch)
         } catch {
             self.error = error.localizedDescription
+            Haptics.error()
         }
     }
 }

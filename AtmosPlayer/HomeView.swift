@@ -48,6 +48,7 @@ struct HomeView: View {
                     HStack {
                         Button("Paste") {
                             if let pasted = UIPasteboard.general.string {
+                                Haptics.select()
                                 urlText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                         }
@@ -98,7 +99,7 @@ struct HomeView: View {
                                     .foregroundStyle(.primary)
                             }
                         }
-                        .onDelete { history.remove(at: $0) }
+                        .onDelete { Haptics.removed(); history.remove(at: $0) }
                         Button("Clear history", role: .destructive) { confirmClearHistory = true }
                     }
                 }
@@ -108,7 +109,7 @@ struct HomeView: View {
             .scrollDismissesKeyboard(.immediately)
             .keyboardDoneButton()
             .confirmationDialog("Clear recent links?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
-                Button("Clear", role: .destructive) { history.clear() }
+                Button("Clear", role: .destructive) { Haptics.warning(); history.clear() }
             } message: {
                 Text("The links you played are removed from this list.")
             }
@@ -129,6 +130,7 @@ struct HomeView: View {
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             message = "That doesn't look like an http(s) link."
+            Haptics.error()
             return
         }
         message = nil
@@ -139,8 +141,10 @@ struct HomeView: View {
     private func start(_ item: PlayItem) {
         guard model.engine != nil else {
             message = "Player engine unavailable."
+            Haptics.error()
             return
         }
+        Haptics.play()
         coordinator.play(item)
     }
 }

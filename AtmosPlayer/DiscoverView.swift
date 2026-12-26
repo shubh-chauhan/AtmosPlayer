@@ -361,11 +361,13 @@ struct TitleCardExtras: ViewModifier {
     private func menu(_ ref: MetaRef) -> some View {
         let saved = favorites.contains(ref.id)
         Button(saved ? "Remove from My List" : "Add to My List", systemImage: saved ? "minus.circle" : "plus.circle") {
+            Haptics.mark(!saved)
             withAnimation(.snappy) { favorites.toggle(ref) }
         }
         if ref.type == "movie" {
             let done = watched.isWatched(ref.id, metaId: ref.id)
             Button(done ? "Mark as Unwatched" : "Mark as Watched", systemImage: done ? "eye.slash" : "checkmark.circle") {
+                Haptics.mark(!done)
                 watched.set([ref.id], watched: !done, metaId: ref.id, type: "movie", videoIds: nil)
             }
         }
@@ -414,6 +416,7 @@ struct SearchScreen: View {
     @ObservedObject private var connection = Connection.shared
     @Namespace private var zoom
 
+    @State private var path = NavigationPath()
     @State private var query = ""
     @State private var results: [CatalogRow] = []
     @State private var people: [IMDbSuggest.Person] = []
@@ -446,7 +449,7 @@ struct SearchScreen: View {
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if trimmed.isEmpty {
@@ -528,6 +531,7 @@ struct SearchScreen: View {
                 }
             }
         }
+        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } }
     }
 
     /// "Top Results" as a grid; the other sources as rows you swipe through.
@@ -593,7 +597,7 @@ struct SearchScreen: View {
                 HStack {
                     Text("Recent Searches").font(Device.sectionFont).accessibilityAddTraits(.isHeader).foregroundStyle(.white)
                     Spacer()
-                    Button("Clear") { withAnimation { recentRaw = "" } }
+                    Button("Clear") { Haptics.removed(); withAnimation { recentRaw = "" } }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.6))
                 }
@@ -601,7 +605,7 @@ struct SearchScreen: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(recent, id: \.self) { text in
-                            Button { query = text } label: {
+                            Button { Haptics.select(); query = text } label: {
                                 Label(text, systemImage: "clock.arrow.circlepath")
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)

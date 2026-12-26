@@ -27,6 +27,7 @@ struct PlayerStreamsPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(choice.addonName).font(.caption2.weight(.bold)).foregroundStyle(.white.opacity(0.5))
                     StreamRow(stream: choice.stream, isLast: isPlaying(choice)) {
+                        Haptics.play()
                         onPick(SavedStream(choice.stream, addonId: choice.addonId, videoId: video.videoId))
                     }
                 }

@@ -219,7 +219,10 @@ struct AppSettingsView: View {
                     Toggle("Play starts the best stream", isOn: $autoPickBest)
                     Toggle("Show Dolby Atmos streams only", isOn: atmosOnly)
                     if !savedFilters.isEmpty {
-                        Button("Clear stream filters") { savedFilters = "" }
+                        Button("Clear stream filters") {
+                            Haptics.removed()
+                            savedFilters = ""
+                        }
                     }
                 } header: {
                     Text("Streams")
@@ -263,6 +266,7 @@ struct AppSettingsView: View {
 
                 Section("Storage") {
                     Button(cacheCleared ? "Image cache cleared" : "Clear image cache") {
+                        Haptics.success()
                         ImagePipeline.shared.clearAll()
                         cacheCleared = true
                     }
@@ -290,18 +294,25 @@ struct AppSettingsView: View {
             }
             .readableWidth()
             .navigationTitle("Settings")
+            // The menus; switches have their own.
+            .sensoryFeedback(.selection, trigger: menuChoices)
             .confirmationDialog("Clear Continue Watching on this \(Device.name)?", isPresented: $confirmClearWatch,
                                 titleVisibility: .visible) {
-                Button("Clear", role: .destructive) { watch.clearAll() }
+                Button("Clear", role: .destructive) { Haptics.warning(); watch.clearAll() }
             } message: {
                 Text("Resume points are removed here. Your Stremio account isn't changed.")
             }
             .confirmationDialog("Clear recent links?", isPresented: $confirmClearLinks, titleVisibility: .visible) {
-                Button("Clear", role: .destructive) { history.clear() }
+                Button("Clear", role: .destructive) { Haptics.warning(); history.clear() }
             } message: {
                 Text("The links you played are removed from the Links tab.")
             }
         }
+    }
+
+    private var menuChoices: [String] {
+        ["\(skipSeconds)", "\(nextCountdown)", "\(audioLanguage)", "\(toneMapPeak)", "\(subtitleLanguage)",
+         "\(subtitleColor)", region]
     }
 
     private var atmosOnly: Binding<Bool> {
@@ -332,12 +343,12 @@ struct TraktSection: View {
                     .foregroundStyle(.secondary)
             } else if trakt.connected {
                 LabeledContent("Account", value: trakt.username ?? "Connected")
-                Button(trakt.syncing ? "Syncing…" : "Sync Now") { Task { await trakt.sync() } }
+                Button(trakt.syncing ? "Syncing…" : "Sync Now") { Haptics.button(); Task { await trakt.sync() } }
                     .disabled(trakt.syncing)
                 if let last = trakt.lastSync {
                     LabeledContent("Last synced", value: last.formatted(.relative(presentation: .named)))
                 }
-                Button("Disconnect", role: .destructive) { trakt.disconnect() }
+                Button("Disconnect", role: .destructive) { Haptics.warning(); trakt.disconnect() }
             } else if let pairing = trakt.pairing {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("On any device, go to \(pairing.url) and enter:")
@@ -351,6 +362,7 @@ struct TraktSection: View {
                     }
                 }
                 Button("Copy Code and Open Trakt") {
+                    Haptics.success()
                     UIPasteboard.general.string = pairing.userCode
                     if let url = URL(string: pairing.url) { openURL(url) }
                 }
@@ -361,7 +373,7 @@ struct TraktSection: View {
                     Text("Signing in on Trakt…").foregroundStyle(.secondary)
                 }
             } else {
-                Button("Connect Trakt") { trakt.connect() }
+                Button("Connect Trakt") { Haptics.button(); trakt.connect() }
             }
             if let error = trakt.lastError {
                 Text(error).font(.footnote).foregroundStyle(.orange)

@@ -770,7 +770,7 @@ struct PlayerView: View {
                             .font(bigScreen ? .title2.weight(.bold) : .title3.weight(.bold))
                             .lineLimit(1)
                         if let badge = status.formatBadge {
-                            Button { openPanel(.details) } label: {
+                            Button { Haptics.button(); openPanel(.details) } label: {
                                 Text(badge.text)
                                     .font(.caption2.weight(.heavy))
                                     .padding(.horizontal, 6)
@@ -825,9 +825,11 @@ struct PlayerView: View {
             menuHeld = false
             switch action {
             case .sleep(let choice):
+                Haptics.select()
                 setSleepTimer(choice)
                 interacted()
             case .fill:
+                Haptics.grab()
                 setFill(!fill)
                 interacted()
             case .chapters: openPanel(.chapters)
@@ -1273,6 +1275,7 @@ struct PlayerView: View {
 
     private func setSpeed(_ value: Float) {
         menuHeld = false
+        Haptics.select()
         speed = value
         engine.setRate(value)
         interacted()
@@ -1295,7 +1298,7 @@ struct PlayerView: View {
             Text(text).font(.footnote).multilineTextAlignment(.center)
             HStack(spacing: 12) {
                 if item.watch != nil {
-                    Button { openPanel(.streams) } label: {
+                    Button { Haptics.button(); openPanel(.streams) } label: {
                         Text("Other Streams")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 18).padding(.vertical, 10)
@@ -1304,6 +1307,7 @@ struct PlayerView: View {
                     }
                 }
                 Button {
+                    Haptics.button()
                     recoveries = 0
                     Task { await load() }
                 } label: {
@@ -1312,7 +1316,9 @@ struct PlayerView: View {
                         .padding(.horizontal, 18).padding(.vertical, 10)
                         .glass(Capsule(), interactive: true)
                 }
+                .buttonStyle(GlassPressButtonStyle())
                 Button {
+                    Haptics.button()
                     close()
                 } label: {
                     Text("Close")
@@ -1320,6 +1326,7 @@ struct PlayerView: View {
                         .padding(.horizontal, 18).padding(.vertical, 10)
                         .glass(Capsule(), interactive: true)
                 }
+                .buttonStyle(GlassPressButtonStyle())
             }
             .buttonStyle(PressScaleButtonStyle())
         }
@@ -1572,7 +1579,10 @@ struct UpNextCard: View {
                 Text(next.episodeLabel ?? next.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                 // Opposite choices on a timer: far enough apart that a miss doesn't pick the other.
                 HStack(spacing: 12) {
-                    Button(action: onPlay) {
+                    Button {
+                        Haptics.play()
+                        onPlay()
+                    } label: {
                         Group {
                             switch state {
                             case .countdown(let left): Text("Play in \(left)")
@@ -1589,13 +1599,17 @@ struct UpNextCard: View {
                     }
                     .disabled(state == .resolving)
                     if case .countdown = state {
-                        Button(action: onCancel) {
+                        Button {
+                            Haptics.button()
+                            onCancel()
+                        } label: {
                             Text("Cancel")
                                 .padding(.horizontal, 14).padding(.vertical, 7)
                                 .glass(Capsule(), interactive: true)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(GlassPressButtonStyle())
                     }
                 }
                 .buttonStyle(PressScaleButtonStyle(scale: 0.94))
@@ -1608,7 +1622,10 @@ struct UpNextCard: View {
         .frame(maxWidth: 420)
         .overlay(alignment: .topTrailing) {
             if let onClose {
-                Button(action: onClose) {
+                Button {
+                    Haptics.button()
+                    onClose()
+                } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
                         .frame(width: 44, height: 44)
@@ -1743,6 +1760,7 @@ struct ScrubBar: View {
                 Text(formatTime(shownTime))
                 Spacer()
                 Button {
+                    Haptics.select()
                     showRemaining.toggle()
                 } label: {
                     Text(showRemaining ? "-\(formatTime(max(duration - shownTime, 0)))" : formatTime(engine.duration))
@@ -2102,7 +2120,7 @@ struct SpeedMenuButton: View, Equatable {
         }
         .accessibilityLabel("Playback Speed")
         .accessibilityValue(label(speed))
-        .simultaneousGesture(TapGesture().onEnded { onOpen() })
+        .simultaneousGesture(TapGesture().onEnded { Haptics.button(); onOpen() })
     }
 }
 
@@ -2166,6 +2184,6 @@ struct MoreMenuButton: View, Equatable {
                 .glass(Circle(), interactive: true)
         }
         .accessibilityLabel("More")
-        .simultaneousGesture(TapGesture().onEnded { onOpen() })
+        .simultaneousGesture(TapGesture().onEnded { Haptics.button(); onOpen() })
     }
 }

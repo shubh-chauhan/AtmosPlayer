@@ -167,6 +167,7 @@ final class TraktAccount: ObservableObject {
             lastError = "Couldn't finish signing in to Trakt. Check the app's Redirect URI is \(TraktConfig.redirectURI)."
             return
         }
+        Haptics.success()
         await loadUsername()
         await sync()
     }
@@ -188,6 +189,7 @@ final class TraktAccount: ObservableObject {
             case 200:
                 guard store(tokensFrom: reply.0) else { break }
                 pairing = nil
+                Haptics.success()
                 await loadUsername()
                 await sync()
                 return

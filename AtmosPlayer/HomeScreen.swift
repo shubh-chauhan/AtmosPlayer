@@ -127,7 +127,7 @@ struct HomeScreen: View {
                         } description: {
                             Text("Check your connection and try again.")
                         } actions: {
-                            Button("Try Again") { Task { await feed.load(force: true) } }
+                            Button("Try Again") { Haptics.button(); Task { await feed.load(force: true) } }
                                 .buttonStyle(PrimaryButtonStyle())
                         }
                         .padding(.top, 80)
@@ -205,6 +205,8 @@ struct HomeScreen: View {
                 path.append(ref)
             }
         }
+        // A page opening, however it was tapped.
+        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } }
         .task(id: coordinator.pendingResume) {
             guard let id = coordinator.pendingResume else { return }
             coordinator.pendingResume = nil
@@ -274,7 +276,7 @@ struct HomeScreen: View {
         }
         Divider()
         Button("Remove from Continue Watching", systemImage: "xmark.circle", role: .destructive) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.removed()
             withAnimation(.snappy) { watch.remove(entry.ref.videoId) }
         }
     }
@@ -289,6 +291,7 @@ struct HomeScreen: View {
     /// one, the stream list opens.
     private func resume(_ video: VideoRef, startOver: Bool = false) async {
         guard startingId == nil else { return }
+        Haptics.play()
         startingId = video.videoId
         defer { startingId = nil }
         let playing = coordinator.current?.id, depth = path.count
@@ -758,7 +761,7 @@ struct HeroCarousel: View {
         let next = items[(index + by + items.count) % items.count].id
         withAnimation(.easeInOut(duration: 0.55)) { current = next }
         cycle += 1
-        UISelectionFeedbackGenerator().selectionChanged()
+        Haptics.select()
     }
 
     /// The status bar's height: the carousel draws under it.
@@ -939,8 +942,8 @@ struct HeroCard: View {
                 }
                 let inList = favorites.contains(item.id)
                 Button {
+                    Haptics.mark(!inList)
                     withAnimation(.snappy) { favorites.toggle(MetaRef(item)) }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } label: {
                     Image(systemName: inList ? "checkmark" : "plus")
                         .font(.headline)
@@ -1153,6 +1156,7 @@ struct CatalogGridScreen: View {
                         Text("If you're offline, check your connection and try again.")
                     } actions: {
                         Button("Try Again") {
+                            Haptics.button()
                             exhausted = false
                             Task { await loadMore() }
                         }
@@ -1168,6 +1172,7 @@ struct CatalogGridScreen: View {
         .scrollIndicators(.hidden)
         .navigationTitle(route.title)
         .navigationBarTitleDisplayMode(.large)
+        .sensoryFeedback(.selection, trigger: LoadKey(type: type, catalog: catalog))
         .task(id: LoadKey(type: type, catalog: catalog)) {
             // Back from a title: the grid stays as it was (pages loaded, place in it).
             let key = LoadKey(type: type, catalog: catalog)

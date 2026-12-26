@@ -196,13 +196,14 @@ struct StreamsView: View {
         downloads.start(video: video, url: url, headers: stream.requestHeaders,
                         label: stream.name ?? stream.title,
                         stream: SavedStream(stream, addonId: addonId, videoId: video.videoId))
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Haptics.success()
     }
 
     private func play(_ stream: StremioStream, from addonId: String) {
         let saved = SavedStream(stream, addonId: addonId, videoId: video.videoId)
         if var item = QuickPlay.item(video: video, queue: queue, stream: saved) {
             item.startOver = startOver
+            Haptics.play()
             coordinator.play(item)
         }
     }
@@ -264,7 +265,10 @@ struct StreamRow: View {
                 Button("Download", systemImage: "arrow.down.circle") { onDownload() }
             }
             if let url = stream.playableURL {
-                Button("Copy Link", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString }
+                Button("Copy Link", systemImage: "doc.on.doc") {
+                    Haptics.success()
+                    UIPasteboard.general.string = url.absoluteString
+                }
             }
         }
         .swipeActions(edge: .trailing) {

@@ -257,6 +257,7 @@ struct MetaDetailView: View {
             if trailerShowing && !showBar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        Haptics.select()
                         trailerMuted.toggle()
                     } label: {
                         Image(systemName: trailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -450,6 +451,7 @@ struct MetaDetailView: View {
 
     /// Play like Stremio: the stream used last time starts straight away; otherwise the list opens.
     private func start(_ route: StreamsRoute) async {
+        Haptics.play()
         starting = true
         defer { starting = false }
         let item = await QuickPlay.resolve(video: route.video, queue: route.queue, addons: addons)
@@ -472,7 +474,7 @@ struct MetaDetailView: View {
                     let waiting = primary.label.hasPrefix("Coming")
                     Button {
                         // Not out yet: nothing starts by itself, but an early copy can be looked for.
-                        if waiting { streamsRoute = primaryRoute(primary.video) } else { Task { await start(primaryRoute(primary.video)) } }
+                        if waiting { Haptics.button(); streamsRoute = primaryRoute(primary.video) } else { Task { await start(primaryRoute(primary.video)) } }
                     } label: {
                         HStack(spacing: 8) {
                             if starting {
@@ -514,11 +516,11 @@ struct MetaDetailView: View {
                                                  background: background, logo: logo))
                     }
                 }
-                .sensoryFeedback(.success, trigger: saved)
+                .sensoryFeedback(trigger: saved) { _, on in on ? SensoryFeedback.success : SensoryFeedback.impact(weight: .light) }
 
                 if let trailer = MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []).first,
                    let url = URL(string: "https://www.youtube.com/watch?v=\(trailer)") {
-                    HeroAction(symbol: "play.rectangle", label: "Trailer", wide: wide) { openURL(url) }
+                    HeroAction(symbol: "play.rectangle", label: "Trailer", wide: wide) { Haptics.button(); openURL(url) }
                 }
 
                 if !isSeries {
@@ -529,7 +531,7 @@ struct MetaDetailView: View {
                             watched.set([movieRef.videoId], watched: !done, metaId: ref.id, type: "movie", videoIds: nil)
                         }
                     }
-                    .sensoryFeedback(.success, trigger: done)
+                    .sensoryFeedback(trigger: done) { _, on in on ? SensoryFeedback.success : SensoryFeedback.impact(weight: .light) }
                 }
 
                 if trakt.connected, ref.id.hasPrefix("tt") {
@@ -559,6 +561,7 @@ struct MetaDetailView: View {
     private var descriptionBlock: some View {
         if let description = meta?.description, !description.isEmpty {
             Button {
+                Haptics.select()
                 withAnimation(.easeInOut) { expandedDescription.toggle() }
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -648,7 +651,7 @@ struct MetaDetailView: View {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(episodes) { video in
                     let done = isWatched(video.id)
-                    Button { streamsRoute = route(for: video) } label: {
+                    Button { Haptics.button(); streamsRoute = route(for: video) } label: {
                         EpisodeCard(video: video, progress: progress(for: video), watched: done,
                                     fallbacks: episodeFallbacks(video))
                     }
@@ -689,7 +692,7 @@ struct MetaDetailView: View {
             watched.set(ids, watched: on, metaId: ref.id, type: "series",
                         videoIds: addonVideoIds.isEmpty ? nil : addonVideoIds)
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.mark(on)
     }
 
     /// This episode and every regular episode before it.
@@ -800,6 +803,7 @@ struct MetaDetailView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.6))
             Button {
+                Haptics.button()
                 Task { await load() }
             } label: {
                 Label("Try Again", systemImage: "arrow.clockwise")
