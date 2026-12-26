@@ -49,7 +49,7 @@ extension EnvironmentValues {
 @MainActor
 fileprivate final class TrailerRemote {
     weak var web: WKWebView? { didSet { apply() } }
-    private var running = false
+    private(set) var running = false
 
     init() { TrailerPool.shared.remotes.add(self) }
 
@@ -61,8 +61,12 @@ fileprivate final class TrailerRemote {
     func apply() {
         guard let web else { return }
         let play = running && UIApplication.shared.applicationState != .background
-        web.setAllMediaPlaybackSuspended(!play, completionHandler: {})
-        if play { web.evaluateJavaScript("window.player && player.playVideo && player.playVideo()") }
+        // Asked to play only once playback is allowed again: asked sooner, the video refused and
+        // the trailer never came back.
+        web.setAllMediaPlaybackSuspended(!play) { [weak self, weak web] in
+            guard play, let self, let web, self.running, self.web === web else { return }
+            web.evaluateJavaScript("window.player && player.playVideo && player.playVideo()")
+        }
     }
 }
 
@@ -168,7 +172,12 @@ struct TrailerBackdrop: View {
     private var candidates: [String] {
         youtubeIds.filter { !skipped.contains($0) && !TrailerPool.shared.refused.contains($0) }
     }
-    private var youtubeId: String? { candidates.first }
+    /// The one this card settled on: a longer list arriving later doesn't swap the video mid-play.
+    @State private var picked: String?
+    private var youtubeId: String? {
+        if let picked, candidates.contains(picked) { return picked }
+        return candidates.first
+    }
 
     /// Gives up on this trailer for the next one. A refused one is never tried again; a slow one
     /// is only left if there is another to try.
@@ -202,7 +211,10 @@ struct TrailerBackdrop: View {
                     // A beat after it starts, so the first frames are past (none needed on a resume).
                     Task { @MainActor in
                         if isPlaying { try? await Task.sleep(nanoseconds: warm ? 80_000_000 : 450_000_000) }
-                        guard armed else { return }
+                        // Out of date by now (stopped, on its way out, or another trailer's turn):
+                        // showing it anyway left an empty player on the card.
+                        guard armed, playing == isPlaying,
+                              !isPlaying || (remote.running && playingId == youtubeId) else { return }
                         withAnimation(.easeInOut(duration: isPlaying ? (warm ? 0.35 : 0.7) : 0.45)) { showing = isPlaying }
                     }
                 }
@@ -227,7 +239,13 @@ struct TrailerBackdrop: View {
         // Stopped at once, before any fade. The task below starts it again when it is wanted; it
         // also runs each time the card comes back on screen.
         .onChange(of: wanted) { _, value in if !value { remote.run(false) } }
-        .onDisappear { remote.run(false) }
+        .onDisappear {
+            remote.run(false)
+            // A card that is gone never sees its own change, so its owner is told here. Otherwise
+            // Home kept the speaker button and the long wait for a trailer that wasn't there.
+            showing = false
+            onShowing(false)
+        }
         .task(id: Key(id: youtubeId, wanted: wanted, count: candidates.count)) {
             guard wanted else {
                 // Fade the video out first, then hand the player to the pool.
@@ -247,11 +265,13 @@ struct TrailerBackdrop: View {
                 withAnimation(.easeInOut(duration: 0.35)) { showing = true }
                 return
             }
+            // Settled when it starts loading, not while the list is still coming in.
             warm = TrailerPool.shared.has(youtubeId)
             if !warm, !armed {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled else { return }
             }
+            picked = youtubeId
             armed = true
             // Still not moving after a while (YouTube stuck on a check or a spinner): next one.
             guard let tried = youtubeId else { return }
@@ -381,6 +401,7 @@ private struct YouTubeLoop: UIViewRepresentable {
         var muted = true
         var videoId = ""
         var started = false
+        private var stall: Task<Void, Never>?
         var web: WKWebView?
         fileprivate var handler: ScriptHandler?
         fileprivate var remote: TrailerRemote?
@@ -399,6 +420,7 @@ private struct YouTubeLoop: UIViewRepresentable {
             if let note = message.body as? String { onStatus(note); return }
             guard let state = message.body as? Int else { return }
             onStatus("state \(state)")
+            stall?.cancel()
             if state == 1 {
                 started = true
                 onPlaying(true)
@@ -406,6 +428,15 @@ private struct YouTubeLoop: UIViewRepresentable {
                 started = false
                 onPlaying(false)
                 onFailed()
+            } else if started {
+                // A moment's buffering keeps the picture. Stuck for longer, the artwork comes back
+                // instead of a frozen frame, and the video returns when it moves again.
+                stall = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard !Task.isCancelled, let self, self.web != nil else { return }
+                    self.onPlaying(false)
+                    self.remote?.apply()
+                }
             }
         }
     }
@@ -459,6 +490,8 @@ private struct YouTubeLoop: UIViewRepresentable {
         function post(s){try{window.webkit.messageHandlers.yt.postMessage(s)}catch(e){}}
         function tell(m){var f=document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage({atmosMuted:m},'*')}}
         function setMuted(m){tell(m);if(!player||!player.mute)return;if(m){player.mute()}else{setTimeout(function(){player.unMute();player.setVolume(100)},80)}}
+        // Back to the start just before the end: YouTube's own loop goes black while it reloads.
+        setInterval(function(){try{var d=player.getDuration();if(d>20&&player.getCurrentTime()>d-1.5)player.seekTo(4,true)}catch(e){}},500);
         window.onerror=function(m){post('js '+m)};
         function onYouTubeIframeAPIReady(){post('api');
           player=new YT.Player('p',{videoId:'\(safe)',width:'100%',height:'100%',

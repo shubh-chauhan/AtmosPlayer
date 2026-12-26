@@ -798,7 +798,7 @@ private struct HeroSize: ViewModifier {
     func body(content: Content) -> some View {
         // Portrait iPhone: a little over four fifths of the screen, like the TV app's.
         content.containerRelativeFrame(.vertical) { height, _ in
-            wide ? (landscape ? height * 0.94 : height * 0.74) : height * 0.86
+            wide ? (landscape ? height * 0.94 : height * 0.74) : height * HeroCard.portraitShare
         }
     }
 }
@@ -806,6 +806,8 @@ private struct HeroSize: ViewModifier {
 struct HeroCard: View {
     /// How large hero art is decoded: an iPad's hero is far bigger than a phone's.
     static let pixels = Device.isPad ? 2400 : 1800
+    /// Its share of the screen's height on a portrait iPhone. A title's page uses the same.
+    static let portraitShare: CGFloat = 0.86
     let item: MetaPreview
     var wide = false
     var active = true

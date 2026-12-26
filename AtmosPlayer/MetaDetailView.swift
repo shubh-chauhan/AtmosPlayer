@@ -176,7 +176,7 @@ struct MetaDetailView: View {
 
     var body: some View {
         GeometryReader { outer in
-            let heroHeight = heroHeight(for: outer.size)
+            let heroHeight = heroHeight(for: outer.size, top: outer.safeAreaInsets.top)
             // The page runs edge to edge; content keeps clear of the notch in landscape.
             let side = max(outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing)
             ScrollView {
@@ -316,10 +316,12 @@ struct MetaDetailView: View {
         }
     }
 
-    private func heroHeight(for size: CGSize) -> CGFloat {
+    private func heroHeight(for size: CGSize, top: CGFloat) -> CGFloat {
         if verticalSize == .compact { return max(size.height * 0.96, 320) }   // landscape iPhone
         if horizontalSize == .regular { return min(size.height * 0.72, 760) }  // iPad
-        return min(max(size.width * 1.42, 520), 680)
+        // As tall as Home's featured card, measured the same way (from the very top of the screen),
+        // so the picture and trailer are framed alike and the logo sits below the faces.
+        return max((size.height + top) * HeroCard.portraitShare, 520)
     }
 
     // MARK: Hero
