@@ -91,9 +91,7 @@ jobs:
             done
           }
           xcrun simctl list devices available | grep -E "iPhone|iPad"
-          run "$(pick 'iPhone.* Pro (')" "" home:25 notch:15 notch-downloads:8 detail:20 search-results:14 settings:8 &
-          wait
-          run "$(pick 'iPad Pro')" ipad- home:25 settings:8 detail:20
+          run "$(pick 'iPhone.* Pro (')" "" notch:25 notch-downloads:10
           ls -l shots
       - name: Publish to the previews branch
         if: always()

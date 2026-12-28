@@ -95,7 +95,7 @@ final class DownloadActivityController: ObservableObject {
     // MARK: Following the list
 
     private func update(_ entries: [DownloadEntry], force: Bool = false) {
-        guard !demo else { return }
+        guard !demo, PreviewMode.screen?.hasPrefix("notch") != true else { return }
         // A paused download leaves the island; it comes back when it carries on.
         let entries = entries.filter { $0.paused != true }
         guard Self.enabled else {
