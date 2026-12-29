@@ -77,10 +77,14 @@ struct PlayerView: View {
     @State private var addedSubtitleURLs: [String: Int] = [:]
     /// A remembered online subtitle waiting for the addons' list (see `applyRememberedTracks`).
     @State private var pendingOnlineSubtitle: TrackChoice.Subtitle?
+    /// Every subtitle addon has answered for this title.
+    @State private var onlineSubtitlesDone = false
     @State private var nextState: NextState = .idle
     /// Sleep timer: minutes until playback pauses, `SleepTimer.endOfEpisode`, or nil for off.
     @State private var sleepChoice: Int?
     @State private var sleepTask: Task<Void, Never>?
+    /// The sleep timer ran out while a stream was opening: it is paused as soon as it has.
+    @State private var sleepWhenLoaded = false
     /// Quiet attempts to carry on after a failure (the same link again, then a new link for the
     /// same release). Back to 0 after a minute of good playback.
     @State private var recoveries = 0
@@ -335,8 +339,9 @@ struct PlayerView: View {
             }
             if state == .ended {
                 startNextCountdown()
-            } else if case .countdown = nextState {
-                // Seeking back after the end stops the countdown.
+            } else if state == .paused, case .countdown = nextState {
+                // Pausing stops the countdown. (Seeking back does too, see `onLeave`; a seek that
+                // lands inside the credits doesn't.)
                 countdownTask?.cancel()
                 nextState = .idle
             }
@@ -364,6 +369,8 @@ struct PlayerView: View {
 
     /// Another episode or stream was chosen: a retry of the old one has nothing left to do.
     private func cancelRecovery() {
+        // Something else was chosen to play: it plays.
+        sleepWhenLoaded = false
         recoveryTask?.cancel()
         recoveryTask = nil
         recoveries = 0
@@ -468,6 +475,8 @@ struct PlayerView: View {
                 swipeEnded()
             }
             .onChange(of: swiping) { _, isSwiping in
+                // Began as part of a pinch: the finger left over afterwards is no swipe.
+                if isSwiping, pinching { swipeBlocked = true }
                 guard !isSwiping else { return }
                 swipeBlocked = false
                 swipeEnded()
@@ -692,6 +701,7 @@ struct PlayerView: View {
         // Nothing to play or pause until the stream is back; it returns as it was.
         guard !recovering else { return }
         let play = !showsPlaying
+        if play { sleepWhenLoaded = false }
         Haptics.play()
         withAnimation(.snappy(duration: 0.22)) { playIntent = play }
         playPulse += 1
@@ -893,10 +903,16 @@ struct PlayerView: View {
     private func setSleepTimer(_ choice: Int?) {
         sleepTask?.cancel()
         sleepChoice = choice
+        sleepWhenLoaded = false
+        if choice == SleepTimer.endOfEpisode, case .countdown = nextState {
+            countdownTask?.cancel()
+            nextState = .idle
+        }
         guard let minutes = choice, minutes > 0 else { return }
         sleepTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
             guard !Task.isCancelled else { return }
+            sleepWhenLoaded = recovering || loadedItemId != item.id
             engine.pause()
             countdownTask?.cancel()
             nextState = .idle
@@ -1013,6 +1029,7 @@ struct PlayerView: View {
     }
 
     private func giveUp(_ message: String, refused: Bool) {
+        sleepWhenLoaded = false
         // Only a link the server refused is forgotten, so the next Play offers the stream list.
         // After a bad connection the remembered stream is still the right one.
         if refused, item.stream != nil, let title = item.watch?.metaId,
@@ -1043,6 +1060,7 @@ struct PlayerView: View {
         // The last title's online subtitles must not be picked for this one.
         onlineSubtitles = []
         pendingOnlineSubtitle = nil
+        onlineSubtitlesDone = false
         torrent.watch(item.stream)
         // Remembered once it really is the one to play, not while it was only looked up.
         if let stream = item.stream, let title = item.watch?.metaId { LastStreamStore.shared.remember(stream, forTitle: title) }
@@ -1089,6 +1107,10 @@ struct PlayerView: View {
             if speed != 1 { engine.setRate(speed) }
             engine.videoGravity = fill ? .resizeAspectFill : .resizeAspect
             applyRememberedTracks()
+            if sleepWhenLoaded {
+                sleepWhenLoaded = false
+                engine.pause()
+            }
         } catch is CancellationError {
             // A newer load replaced this one; not a failure.
         } catch {
@@ -1149,7 +1171,9 @@ struct PlayerView: View {
                 restoreOnlineSubtitle(final: false)
             }
         }
-        if item.id == id { restoreOnlineSubtitle(final: true) }
+        guard item.id == id else { return }
+        onlineSubtitlesDone = true
+        restoreOnlineSubtitle(final: true)
     }
 
     /// The movie or show your audio and subtitle picks are remembered for: a show's episodes share them.
@@ -1174,7 +1198,7 @@ struct PlayerView: View {
             // Online subtitles arrive from the addons on their own time; whichever of the two
             // (they, or the stream opening) comes last puts it on.
             pendingOnlineSubtitle = choice.subtitle
-            restoreOnlineSubtitle()
+            restoreOnlineSubtitle(final: onlineSubtitlesDone)
         case nil:
             break
         }
@@ -1182,7 +1206,11 @@ struct PlayerView: View {
 
     /// `final`: every addon has answered. Before that only the very same link is taken, not a
     /// stand-in in the same language.
-    private func restoreOnlineSubtitle(final: Bool = true) {
+    private func restoreOnlineSubtitle(final: Bool) {
+        // Another subtitle (or none) was picked while the addons were answering: that stays.
+        if pendingOnlineSubtitle != nil, TrackMemory.choice(for: trackKey)?.subtitle != pendingOnlineSubtitle {
+            pendingOnlineSubtitle = nil
+        }
         guard case .online(let url, let language)? = pendingOnlineSubtitle,
               loadedItemId == item.id, !onlineSubtitles.isEmpty,
               final || onlineSubtitles.contains(where: { $0.url == url }) else { return }
@@ -1468,7 +1496,7 @@ struct SkipSegmentOverlay: View {
                 Spacer()
                 if let current {
                     Button {
-                        Task { await engine.seek(to: current.end) }
+                        Task { await engine.seek(to: engine.lastSeekable(current.end)) }
                         Haptics.skip()
                         onSkip()
                     } label: {
@@ -1699,7 +1727,7 @@ struct ScrubBar: View {
                 .accessibilityValue("\(formatTime(shownTime)) of \(formatTime(engine.duration))")
                 .accessibilityAdjustableAction { direction in
                     let step: Double = direction == .increment ? 10 : -10
-                    Task { await engine.seek(to: min(max(clock.currentTime + step, 0), engine.duration)) }
+                    Task { await engine.seek(to: engine.lastSeekable(max(clock.currentTime + step, 0))) }
                 }
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: scrubbing)
                 .gesture(
@@ -1720,11 +1748,11 @@ struct ScrubBar: View {
                         }
                         .onEnded { _ in
                             if let target = dragTime, engine.state == .ended, let onReplay {
-                                onReplay(target)
+                                onReplay(engine.lastSeekable(target))
                                 dragTime = nil
                             } else if let target = dragTime {
                                 Task {
-                                    await engine.seek(to: target)
+                                    await engine.seek(to: engine.lastSeekable(target))
                                     // A newer drag may have started meanwhile; leave its time alone.
                                     if dragTime == target, !dragging { dragTime = nil }
                                 }
@@ -2121,6 +2149,14 @@ struct SpeedMenuButton: View, Equatable {
         .accessibilityLabel("Playback Speed")
         .accessibilityValue(label(speed))
         .simultaneousGesture(TapGesture().onEnded { Haptics.button(); onOpen() })
+    }
+}
+
+extension AetherEngine {
+    /// `seconds`, at most a second before the end: the engine parks a seek to the very end as
+    /// paused, so the next episode never came up and Play began again from the start.
+    func lastSeekable(_ seconds: Double) -> Double {
+        duration > 0 ? min(seconds, max(duration - 1, 0)) : seconds
     }
 }
 

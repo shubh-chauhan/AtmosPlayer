@@ -158,7 +158,7 @@ struct HomeScreen: View {
             .task { await Task { await feed.load() }.value }
             // Rows kept from last time are renewed when the connection is back.
             .onReceive(Connection.shared.$online.removeDuplicates().dropFirst()) { online in
-                if online { Task { await feed.load() } }
+                if online { Task { await feed.load(reconnected: true) } }
             }
             .task(id: watch.entries.first?.ref.metaId) {
                 let latest = watch.entries.first

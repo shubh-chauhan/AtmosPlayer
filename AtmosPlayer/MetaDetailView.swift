@@ -278,7 +278,10 @@ struct MetaDetailView: View {
         }
         .onDisappear { onTop = false; trailerMuted = true }
         .task(id: meta?.id) {
-            if let meta, similar.isEmpty { similar = await SimilarTitles.find(for: meta) }
+            guard let meta, similar.isEmpty else { return }
+            let found = await SimilarTitles.find(for: meta)
+            // Left meanwhile: a half-loaded row isn't kept, it loads again on return.
+            if !Task.isCancelled { similar = found }
         }
         .task(id: wide) {
             let picked = await MetaResolver.heroArt(for: ref, portrait: !wide,

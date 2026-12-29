@@ -80,6 +80,9 @@ final class TraktAccount: ObservableObject {
     @Published private(set) var recommended: [(imdb: String, tmdb: IDMap.TMDBRef)] = []
 
     var connected: Bool { tokens != nil }
+    /// Trakt ended the session, not you: what you watch meanwhile waits for the next sign-in.
+    /// (Disconnecting forgets the name.)
+    private var signInExpired: Bool { tokens == nil && UserDefaults.standard.string(forKey: userKey) != nil }
 
     private var tokens: Tokens?
     private var pairingTask: Task<Void, Never>?
@@ -249,6 +252,12 @@ final class TraktAccount: ObservableObject {
               let json = try? JSONSerialization.jsonObject(with: reply.0) as? [String: Any],
               let user = json["user"] as? [String: Any] else { return }
         let name = (user["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? user["username"] as? String
+        // Another account than the one whose sign-in expired: that one's waiting changes and marks
+        // aren't this one's.
+        if let before = UserDefaults.standard.string(forKey: userKey), before != name {
+            PendingWrites.shared.drop(stremio: false)
+            WatchedStore.shared.forgetTrakt()
+        }
         username = name
         UserDefaults.standard.set(name, forKey: userKey)
     }
@@ -314,6 +323,7 @@ final class TraktAccount: ObservableObject {
             // The refresh token was revoked: sign in again.
             lastError = "Your Trakt sign-in expired. Connect again."
             tokens = nil
+            username = nil
             Keychain.delete(tokenKey)
         }
     }
@@ -363,14 +373,14 @@ final class TraktAccount: ObservableObject {
 
     /// When the player closes: Trakt saves the position, or marks it watched past 80 %.
     func scrobble(_ ref: VideoRef, position: Double, duration: Double, at: Date = Date()) async {
-        guard connected, duration > 0, position.isFinite, Self.item(ref) != nil else { return }
+        guard connected || signInExpired, duration > 0, position.isFinite, Self.item(ref) != nil else { return }
         let progress = min(max(position / duration * 100, 0), 100)
         await send(PendingWrites.shared.add(.traktScrobble(ref: ref, progress: progress, at: at)))
     }
 
     /// ✓ marks set or cleared by hand go to Trakt's history.
     func pushHistory(metaId: String, type: String, videoIds: [String], add: Bool, at: Date = Date()) async {
-        guard connected, Self.historyBody(metaId: metaId, type: type, videoIds: videoIds, at: nil) != nil else { return }
+        guard connected || signInExpired, Self.historyBody(metaId: metaId, type: type, videoIds: videoIds, at: nil) != nil else { return }
         await send(PendingWrites.shared.add(.traktHistory(metaId: metaId, type: type, videoIds: videoIds, add: add, at: at)))
     }
 
@@ -443,13 +453,15 @@ final class TraktAccount: ObservableObject {
         if age > 0, let lastSync, Date().timeIntervalSince(lastSync) < age { return }
         syncing = true
         defer { syncing = false }
-        await sendPending()
         if username == nil { await loadUsername() }
+        await sendPending()
 
-        async let movies = fetchList("/sync/watched/movies")
-        async let shows = fetchList("/sync/watched/shows")
-        async let movieRatings = fetchList("/sync/ratings/movies")
-        async let showRatings = fetchList("/sync/ratings/shows")
+        let started = Date()
+        // Seasons and episodes only come when asked for.
+        async let movies = fetchAll("/sync/watched/movies", limit: 250)
+        async let shows = fetchAll("/sync/watched/shows?extended=progress", limit: 100)
+        async let movieRatings = fetchAll("/sync/ratings/movies", limit: 250)
+        async let showRatings = fetchAll("/sync/ratings/shows", limit: 250)
         async let recMovies = fetchList("/recommendations/movies?limit=20&ignore_collected=true")
         async let recShows = fetchList("/recommendations/shows?limit=20&ignore_collected=true")
         let (watchedMovies, watchedShows) = await (movies, shows)
@@ -462,16 +474,26 @@ final class TraktAccount: ObservableObject {
             return
         }
 
+        // Marked here while the lists were on their way: they don't know about it yet.
+        let waiting = Set(PendingWrites.shared.ops.compactMap { op -> String? in
+            if case let .traktHistory(metaId, _, _, _, _) = op { return metaId }
+            return nil
+        })
+        func newerHere(_ id: String) -> Bool {
+            waiting.contains(id) || (WatchedStore.shared.records[id]?.changed ?? .distantPast) > started
+        }
         WatchedStore.shared.batch {
         var listedMovies = Set<String>(), listedShows = Set<String>()
         for entry in watchedMovies ?? [] {
             guard let imdb = Self.imdb(entry["movie"]) else { continue }
             listedMovies.insert(imdb)
+            if newerHere(imdb) { continue }
             WatchedStore.shared.adoptTrakt(metaId: imdb, ids: [imdb])
         }
         for entry in watchedShows ?? [] {
             guard let imdb = Self.imdb(entry["show"]) else { continue }
             listedShows.insert(imdb)
+            if newerHere(imdb) { continue }
             var ids = Set<String>()
             for season in (entry["seasons"] as? [[String: Any]]) ?? [] {
                 guard let number = (season["number"] as? NSNumber)?.intValue else { continue }
@@ -516,6 +538,27 @@ final class TraktAccount: ObservableObject {
 
         lastSync = Date()
         lastError = nil
+    }
+
+    /// Every page of a list. Nil when any of them fails: a list with a part missing would look
+    /// like titles taken off your Trakt.
+    private func fetchAll(_ path: String, limit: Int) async -> [[String: Any]]? {
+        var all: [[String: Any]] = []
+        var seen = Set<Int>()
+        // shortcut: at most 200 pages (20,000 shows).
+        for page in 1...200 {
+            guard let items = await fetchList("\(path)\(path.contains("?") ? "&" : "?")page=\(page)&limit=\(limit)") else { return nil }
+            // Until a page brings nothing new: Trakt may send shorter pages than asked for, and
+            // a list it doesn't page is the same every time.
+            let fresh = items.filter { item in
+                guard let ids = ((item["movie"] ?? item["show"]) as? [String: Any])?["ids"] as? [String: Any],
+                      let id = (ids["trakt"] as? NSNumber)?.intValue else { return false }
+                return seen.insert(id).inserted
+            }
+            if fresh.isEmpty { return all }
+            all += fresh
+        }
+        return nil
     }
 
     private func fetchList(_ path: String) async -> [[String: Any]]? {

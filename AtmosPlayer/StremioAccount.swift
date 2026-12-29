@@ -22,6 +22,8 @@ final class StremioAccount: ObservableObject {
     }
 
     var signedIn: Bool { authKey != nil }
+    /// Signed in, or Stremio ended the session: changes made meanwhile wait for the next sign-in.
+    private var keepsWrites: Bool { authKey != nil || UserDefaults.standard.string(forKey: pendingOwnerKey) != nil }
 
     private var authKey: String?
     /// The session a sync is running for.
@@ -221,7 +223,7 @@ final class StremioAccount: ObservableObject {
     /// change is applied to Stremio's current marks, so marks made in other Stremio apps stay.
     func pushWatched(metaId: String, type: String, watched: Set<String>, videoIds: [String]?,
                      change: (ids: [String], on: Bool)) async {
-        guard authKey != nil else { return }
+        guard keepsWrites else { return }
         await send(PendingWrites.shared.add(.stremioWatched(metaId: metaId, type: type, watched: Array(watched),
                                                             videoIds: videoIds, on: change.on ? change.ids : [],
                                                             off: change.on ? [] : change.ids)))
@@ -296,7 +298,7 @@ final class StremioAccount: ObservableObject {
 
     /// Takes a title off Stremio's Continue Watching (what Stremio's own "dismiss" does).
     func clearProgress(_ ref: VideoRef) async {
-        guard authKey != nil else { return }
+        guard keepsWrites else { return }
         await send(PendingWrites.shared.add(.stremioClear(ref: ref, at: Date())))
     }
 
@@ -314,7 +316,7 @@ final class StremioAccount: ObservableObject {
     /// Called when the player closes, so Stremio's Continue Watching matches where you stopped.
     /// `next` is the episode after a finished one: Stremio then keeps the show, on that episode.
     func pushProgress(_ ref: VideoRef, position: Double, duration: Double, next: VideoRef? = nil, at: Date = Date()) async {
-        guard pushProgressEnabled, authKey != nil, position.isFinite, duration.isFinite, position >= 30 else { return }
+        guard pushProgressEnabled, keepsWrites, position.isFinite, duration.isFinite, position >= 30 else { return }
         await send(PendingWrites.shared.add(.stremioProgress(ref: ref, position: position, duration: duration, at: at, next: next)))
     }
 

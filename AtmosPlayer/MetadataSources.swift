@@ -396,7 +396,11 @@ enum MetaResolver {
         var extras = saved?.extras ?? MetaExtras()
         extras.provenance = provenance
         let own = ["cinemeta", "addons"].contains(provenance["base"] ?? "") && provenance["episodes"] == nil
-        MetaCache.store(key, .init(meta: found, extras: extras, enriched: false, savedAt: Date(),
+        // Cinemeta didn't answer for a title it should know: asked again in a quarter of an hour,
+        // not when the stand-in's page would expire.
+        let standIn = ref.id.hasPrefix("tt") && !["cinemeta", "addons"].contains(provenance["base"] ?? "")
+        let savedAt = standIn ? Date().addingTimeInterval(min(0, 15 * 60 - MetaCachePolicy.current.ttl(for: found))) : Date()
+        MetaCache.store(key, .init(meta: found, extras: extras, enriched: false, savedAt: savedAt,
                                    // Stremio counts its ✓ marks along Cinemeta's or the addon's list;
                                    // a stand-in's list would put them on the wrong episodes.
                                    addonVideoIds: own ? found.videos.map(\.id) : []))
@@ -435,6 +439,8 @@ enum MetaResolver {
     /// Hero pictures already decided, by title and frame shape. Saved between launches, so a
     /// title opened before shows its picture in the first frame, offline too.
     private static var heroMemo: [String: String] = loadHeroMemo()
+    /// The same, but only until the app is closed.
+    private static var heroForNow: [String: String] = [:]
     private static var heroSave: Task<Void, Never>?
     private static let heroFile: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         // v2: tall frames now prefer posters, so pictures decided by v1 are decided again.
@@ -516,7 +522,7 @@ enum MetaResolver {
 
     /// The hero picture decided for a title, if it has been: shown in the first frame.
     static func decidedHeroArt(_ ref: MetaRef, portrait: Bool) -> String? {
-        heroMemo["\(key(ref))/\(portrait)"]
+        heroMemo["\(key(ref))/\(portrait)"] ?? heroForNow["\(key(ref))/\(portrait)"]
     }
 
     /// Decides a title's hero picture once and decodes it before returning, so a page shows
@@ -525,9 +531,11 @@ enum MetaResolver {
     static func heroArt(for ref: MetaRef, portrait: Bool, fallbacks: [String], maxPixel: Int,
                         wait: Double = 2.5) async -> String? {
         let memoKey = "\(key(ref))/\(portrait)"
-        if let decided = heroMemo[memoKey], await loads(decided, maxPixel: maxPixel) { return decided }
+        if let decided = heroMemo[memoKey] ?? heroForNow[memoKey], await loads(decided, maxPixel: maxPixel) { return decided }
         var art: String?
         var final = true
+        /// TMDB has nothing on it, or didn't answer: decided for now, asked again after a relaunch.
+        var unknown = false
         if TMDB.isConfigured, mappable(ref.id) {
             let key = key(ref)
             let saved: MetaExtras?
@@ -539,24 +547,20 @@ enum MetaResolver {
             if let saved, saved.tmdbId != nil, saved.version == MetaExtras.currentVersion {
                 art = saved.heroArt(portrait: portrait)
             } else {
-                // Whichever comes first: TMDB's answer or the wait running out.
-                let first: (fetched: Bool, art: String?) = await withTaskGroup(of: (Bool, String?).self) { group in
-                    group.addTask { @MainActor in
-                        let found = await extras(for: ref)
-                        // No answer without a connection isn't "TMDB has none".
-                        return (found?.tmdbId != nil || Connection.shared.online, found?.heroArt(portrait: portrait))
-                    }
-                    group.addTask {
+                // Whichever comes first: TMDB's answer or the wait running out. Not a task group:
+                // that only returns once every child is done, however long TMDB takes.
+                let first: HeroRace.Answer = await withCheckedContinuation { continuation in
+                    let race = HeroRace(continuation)
+                    Task { @MainActor in race.finish(.init(inTime: true, extras: await extras(for: ref))) }
+                    Task { @MainActor in
                         try? await Task.sleep(for: .seconds(wait))
-                        return (false, nil)
+                        race.finish(.init(inTime: false, extras: nil))
                     }
-                    let answer = await group.next() ?? (false, nil)
-                    group.cancelAll()
-                    return answer
                 }
-                art = first.art
-                // Ran out of time: not remembered, so the next visit can still get TMDB's art.
-                final = first.fetched
+                art = first.extras?.heroArt(portrait: portrait)
+                // Out of time or no answer: not remembered, so the next visit can still get TMDB's art.
+                final = first.extras?.tmdbId != nil
+                unknown = first.inTime && !final && Connection.shared.online
             }
         }
         var chosen: String?
@@ -566,8 +570,21 @@ enum MetaResolver {
                 break
             }
         }
-        if final, let chosen { rememberHero(memoKey, chosen) }
+        if final, let chosen { rememberHero(memoKey, chosen) } else if unknown { heroForNow[memoKey] = chosen }
         return chosen ?? fallbacks.first
+    }
+
+    /// Resumes once, with whichever answer is first.
+    @MainActor
+    private final class HeroRace {
+        struct Answer { let inTime: Bool; let extras: MetaExtras? }
+        private var continuation: CheckedContinuation<Answer, Never>?
+        init(_ continuation: CheckedContinuation<Answer, Never>) { self.continuation = continuation }
+
+        func finish(_ answer: Answer) {
+            continuation?.resume(returning: answer)
+            continuation = nil
+        }
     }
 
     private static func loads(_ raw: String, maxPixel: Int) async -> Bool {

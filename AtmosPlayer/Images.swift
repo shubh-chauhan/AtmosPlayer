@@ -241,9 +241,13 @@ struct RemoteImage: View {
         }
     }
 
+    @ObservedObject private var connection = Connection.shared
+
     private struct LoadKey: Hashable {
         let candidates: [String]
         let lookup: ArtworkLookup?
+        /// Without a picture yet, the connection coming back starts another try.
+        let online: Bool
     }
 
     var body: some View {
@@ -265,7 +269,7 @@ struct RemoteImage: View {
                 }
             }
             .clipped()
-            .task(id: LoadKey(candidates: candidates, lookup: lookup)) {
+            .task(id: LoadKey(candidates: candidates, lookup: lookup, online: image != nil || connection.online)) {
                 loading = image == nil && !(candidates.isEmpty && lookup == nil)
                 defer { loading = false }
                 if candidates.isEmpty && lookup == nil {
@@ -342,6 +346,7 @@ struct LandscapeArtwork: View {
     let candidates: [String]
     var maxPixel: Int = 1000
 
+    @ObservedObject private var connection = Connection.shared
     @State private var image: UIImage?
     /// Still looking: a pulsing stand-in, not the "no picture" symbol.
     @State private var loading = false
@@ -383,7 +388,8 @@ struct LandscapeArtwork: View {
                 }
             }
             .clipped()
-            .task(id: candidates) {
+            // Without a picture yet, the connection coming back starts another try.
+            .task(id: candidates + [String(image != nil || connection.online)]) {
                 loading = image == nil && !candidates.isEmpty
                 defer { loading = false }
                 for candidate in candidates {

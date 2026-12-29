@@ -344,7 +344,8 @@ struct TrackPickerPanel: View {
                     }
                     .buttonStyle(.plain)
                     if expanded.contains(group.language) {
-                        ForEach(Array(group.subs.enumerated()), id: \.element.id) { index, sub in
+                        // By place: two addons can use the same id.
+                        ForEach(Array(group.subs.enumerated()), id: \.offset) { index, sub in
                             PanelRow(title: "\(group.language) \(index + 1)",
                                      selected: isSelected(sub)) {
                                 select(sub, name: "\(group.language) \(index + 1)")

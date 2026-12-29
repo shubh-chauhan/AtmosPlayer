@@ -37,7 +37,7 @@ enum KitsuMap {
         if let found {
             saved[number] = found
             scheduleSave()
-        } else {
+        } else if Connection.shared.online {
             misses[number] = Date()
         }
         return found

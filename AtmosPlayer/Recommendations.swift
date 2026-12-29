@@ -634,7 +634,8 @@ final class Recommender: ObservableObject {
         var found: [String: Candidate] = [:]
         var links: [String: Double] = [:]
         for (list, link) in lists {
-            for candidate in list where candidate.preview.id != id {
+            // A title from an anime addon has another id here than in TMDB's lists.
+            for candidate in list where candidate.preview.id != id && candidate.preview.id != details.external_ids?.imdb_id {
                 found[candidate.preview.id] = found[candidate.preview.id] ?? candidate
                 links[candidate.preview.id, default: 0] += link
             }

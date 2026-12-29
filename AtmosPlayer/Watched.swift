@@ -128,6 +128,10 @@ final class WatchedStore: ObservableObject {
         var record = records[metaId] ?? Record()
         if watched {
             record.videos.formUnion(ids)
+        } else if type == "movie" {
+            // One film, whichever ids its marks came under (the list's or its own page's).
+            record.videos = []
+            record.trakt = record.trakt.map { _ in [] }
         } else {
             record.videos.subtract(ids)
             record.trakt?.subtract(ids)
@@ -189,7 +193,8 @@ final class WatchedStore: ObservableObject {
         var record = records[metaId] ?? Record()
         guard modified > record.changed else { return }
         if type == "movie" {
-            let remote: Set<String> = movieWatched ? [metaId] : []
+            // A mark made on the title's page may be under that page's own id: kept beside this one.
+            let remote: Set<String> = movieWatched ? record.videos.union([metaId]) : []
             let videos = remote.union(record.trakt ?? [])
             guard videos != record.videos else { return }
             record.videos = videos

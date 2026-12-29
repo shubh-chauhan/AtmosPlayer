@@ -199,20 +199,21 @@ actor PersonDirectory {
     static let shared = PersonDirectory()
 
     private var cache: [String: PersonInfo] = [:]
-    private var inflight: [String: Task<PersonInfo, Never>] = [:]
+    private var inflight: [String: Task<PersonInfo?, Never>] = [:]
     private static let trades = ["actor", "actress", "director", "filmmaker", "writer", "producer", "comedian",
                                  "screenwriter", "showrunner", "animator", "performer", "cinematographer",
                                  "composer", "singer", "musician", "presenter", "model", "rapper", "author"]
 
     func info(for name: String) async -> PersonInfo {
         if let hit = cache[name] { return hit }
-        if let running = inflight[name] { return await running.value }
+        if let running = inflight[name] { return await running.value ?? PersonInfo() }
         let task = Task { await Self.fetch(name) }
         inflight[name] = task
         let result = await task.value
         inflight[name] = nil
-        cache[name] = result
-        return result
+        // No answer (offline, timed out) isn't "nothing known": asked again next time.
+        if let result { cache[name] = result }
+        return result ?? PersonInfo()
     }
 
     private struct Summary: Decodable {
@@ -228,7 +229,7 @@ actor PersonDirectory {
         let content_urls: Pages?
     }
 
-    private static func fetch(_ name: String) async -> PersonInfo {
+    private static func fetch(_ name: String) async -> PersonInfo? {
         let title = name.replacingOccurrences(of: " ", with: "_")
         guard let encoded = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: "https://en.wikipedia.org/api/rest_v1/page/summary/\(encoded)?redirect=true") else {
@@ -238,8 +239,8 @@ actor PersonDirectory {
         request.setValue("AtmosPlayer/0.1 (iOS video player)", forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .returnCacheDataElseLoad
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let summary = try? JSONDecoder().decode(Summary.self, from: data),
+              let status = (response as? HTTPURLResponse)?.statusCode, status == 200 || status == 404 else { return nil }
+        guard status == 200, let summary = try? JSONDecoder().decode(Summary.self, from: data),
               summary.type == "standard" else { return PersonInfo() }
         // Another person or thing with the same name: better initials than the wrong face.
         let about = ((summary.description ?? "") + " " + String((summary.extract ?? "").prefix(260))).lowercased()

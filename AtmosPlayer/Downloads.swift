@@ -211,7 +211,8 @@ final class DownloadStore: NSObject, ObservableObject {
         session.getAllTasks { tasks in
             tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() }
         }
-        if let name = entry.fileName {
+        // As it is now: it may have finished since the row that was tapped was drawn.
+        if let name = (entries.first { $0.id == id } ?? entry).fileName {
             try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name))
         }
         Self.forgetResume(id)
@@ -263,6 +264,13 @@ final class DownloadStore: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(fileName))
             return
         }
+        let video = entries[index].video.videoId
+        let older = entries.filter { $0.video.videoId == video && $0.id != id && fileURL($0) != nil }.map(\.total).max()
+        if Self.isStandIn(size: size, replacing: older) {
+            try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(fileName))
+            return failed(id: id, message: "The server sent a short clip instead of the video, probably because it isn't ready yet. Tap to try again",
+                          linkExpired: true)
+        }
         entries[index].fileName = fileName
         entries[index].phase = .done
         entries[index].paused = nil
@@ -287,6 +295,12 @@ final class DownloadStore: NSObject, ObservableObject {
 }
 
 extension DownloadStore {
+    /// A "still downloading…" clip some services send in place of a film: far too small for one,
+    /// or a sliver of the copy it would replace.
+    nonisolated static func isStandIn(size: Int64, replacing older: Int64?) -> Bool {
+        size < 5_000_000 || size < (older ?? 0) / 20
+    }
+
     enum Body { case video, playlist, message }
 
     /// What really arrived, whatever the server calls it: an error text or a playlist saved as

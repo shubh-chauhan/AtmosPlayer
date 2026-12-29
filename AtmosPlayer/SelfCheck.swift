@@ -573,6 +573,9 @@ enum SelfCheck {
 
         // What a download really is, whatever the server calls it.
         func body(_ text: String) -> DownloadStore.Body { DownloadStore.body(Data(text.utf8)) }
+        expect(DownloadStore.isStandIn(size: 1_500_000, replacing: nil), "a tiny clip isn't the film")
+        expect(DownloadStore.isStandIn(size: 40_000_000, replacing: 8_000_000_000), "a sliver doesn't replace a good copy")
+        expect(!DownloadStore.isStandIn(size: 2_000_000_000, replacing: 8_000_000_000), "a smaller version does")
         expect(body("{\"error\":1}") == .message && body("\n <!DOCTYPE html>") == .message && body("") == .message, "an error text isn't a film")
         expect(body("#EXTM3U\n") == .playlist, "a playlist isn't a file")
         expect(DownloadStore.body(Data([0x1A, 0x45, 0xDF, 0xA3])) == .video && DownloadStore.body(Data([0, 0, 0, 0x20, 0x66])) == .video, "MKV and MP4 are")

@@ -430,6 +430,8 @@ struct SearchScreen: View {
     /// Your addons' own catalogs, shown under Popular before you type.
     @State private var addonRows: [CatalogRow] = []
     @State private var addonRowsFor: [String] = []
+    /// Asked before without an answer: tried again quietly, without the placeholder.
+    @State private var addonRowsAsked: [String] = []
     @State private var addonRowsLoading = false
     /// What was searched for lately, newest first, one per line.
     @AppStorage("search.recent") private var recentRaw = ""
@@ -514,13 +516,6 @@ struct SearchScreen: View {
             .environment(\.zoomNamespace, zoom)
             // Also when the connection comes back.
             .task(id: "\(connection.online)|\(trimmed)") { await search(trimmed) }
-            // "Search Atmos Player for …" from Siri or Shortcuts.
-            .task(id: router.revision) {
-                if case .search(let text)? = router.pending {
-                    _ = router.take()
-                    query = text
-                }
-            }
             // Its own task, so leaving Search mid-load doesn't cut the rows short.
             .task { await Task { await feed.load() }.value }
             .task {
@@ -532,6 +527,15 @@ struct SearchScreen: View {
             }
         }
         .onChange(of: path.count) { old, new in if new > old { Haptics.button() } }
+        // "Search Atmos Player for …" from Siri or Shortcuts. On the stack: its root page isn't
+        // on screen while a title is open.
+        .task(id: router.revision) {
+            if case .search(let text)? = router.pending {
+                _ = router.take()
+                path = NavigationPath()
+                query = text
+            }
+        }
     }
 
     /// "Top Results" as a grid; the other sources as rows you swipe through.
@@ -659,14 +663,16 @@ struct SearchScreen: View {
             }
         }
         Color.clear.frame(height: 1)
-            .task(id: addons.addons.map(\.id)) {
+            .task(id: addons.addons.map(\.id) + [String(connection.online)]) {
                 let ids = addons.addons.map(\.id)
                 guard ids != addonRowsFor else { return }
-                addonRowsLoading = addons.addons.contains { !$0.transportURL.contains("cinemeta") && !$0.manifest.catalogs.isEmpty }
+                addonRowsLoading = ids != addonRowsAsked && addons.addons.contains { !$0.transportURL.contains("cinemeta") && !$0.manifest.catalogs.isEmpty }
                 let rows = await CatalogLoader.rows(addons.addons, excludingCinemeta: true)
                 addonRowsLoading = false
                 guard !Task.isCancelled else { return }
-                addonRowsFor = ids
+                addonRowsAsked = ids
+                // Nothing came back: asked again next time.
+                if !rows.isEmpty { addonRowsFor = ids }
                 withAnimation(.easeOut(duration: 0.25)) { addonRows = rows }
             }
     }

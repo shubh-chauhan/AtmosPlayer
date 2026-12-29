@@ -437,12 +437,14 @@ final class HomeFeed: ObservableObject {
     var isEmpty: Bool { hero.isEmpty && top.isEmpty && rest.isEmpty }
 
     /// Loads everything at once and swaps it in together, so rows never jump around.
-    func load(force: Bool = false) async {
+    /// `reconnected`: the connection is back, so rows still being asked for offline are asked again.
+    func load(force: Bool = false, reconnected: Bool = false) async {
         if force { CatalogCache.staleBefore = Date() }
         if !force, let lastLoad, Date().timeIntervalSince(lastLoad) < 30 * 60, !isEmpty { return }
         guard !loading else {
             // The region changed while the old one's rows load: they are fetched again after it.
             if force { again = true }
+            if reconnected { retry = true }
             return
         }
         loading = true
@@ -450,16 +452,20 @@ final class HomeFeed: ObservableObject {
         loading = false
         if again {
             again = false
+            retry = false
             await load(force: true)
+        } else if retry {
+            retry = false
+            await load()
         }
     }
 
     private var again = false
+    private var retry = false
 
     private func fetchAll() async {
-        var results = await Self.fetch(Self.topSpecs + Self.restSpecs)
+        var (results, complete) = await Self.fetch(Self.topSpecs + Self.restSpecs)
         // A row that got no answer keeps its saved titles, and Home is asked for again.
-        var complete = true
         for spec in Self.topSpecs + Self.restSpecs where (results[spec.id] ?? []).isEmpty {
             if let saved = spec.source.cached(), !saved.isEmpty {
                 results[spec.id] = saved
@@ -469,7 +475,8 @@ final class HomeFeed: ObservableObject {
         // TMDB unreachable (or the token rejected): Cinemeta's rows instead, so Home isn't bare.
         if TMDB.isConfigured,
            (Self.topSpecs + Self.restSpecs).filter(\.source.needsTMDB).allSatisfy({ (results[$0.id] ?? []).isEmpty }) {
-            results.merge(await Self.fetch(Self.cinemetaTopSpecs + Self.cinemetaRestSpecs.filter { results[$0.id] == nil || results[$0.id]!.isEmpty })) { old, new in old.isEmpty ? new : old }
+            let standIns = await Self.fetch(Self.cinemetaTopSpecs + Self.cinemetaRestSpecs.filter { (results[$0.id] ?? []).isEmpty })
+            results.merge(standIns.items) { old, new in old.isEmpty ? new : old }
             usingFallback = true
         } else {
             usingFallback = false
@@ -517,15 +524,20 @@ final class HomeFeed: ObservableObject {
     private var usingFallback = false
 
     /// Every row's first page at once (TMDB's through its own request gate).
-    private static func fetch(_ specs: [Spec]) async -> [String: [MetaPreview]] {
-        await withTaskGroup(of: (String, [MetaPreview]).self) { group in
-            for spec in specs {
-                group.addTask { @MainActor in (spec.id, await spec.source.load()) }
+    /// `complete` is false when a request for any of them went unanswered.
+    private static func fetch(_ specs: [Spec]) async -> (items: [String: [MetaPreview]], complete: Bool) {
+        let report = LoadReport()
+        let items = await LoadReport.$current.withValue(report) {
+            await withTaskGroup(of: (String, [MetaPreview]).self) { group in
+                for spec in specs {
+                    group.addTask { @MainActor in (spec.id, await spec.source.load()) }
+                }
+                var out: [String: [MetaPreview]] = [:]
+                for await (id, items) in group { out[id] = items }
+                return out
             }
-            var out: [String: [MetaPreview]] = [:]
-            for await (id, items) in group { out[id] = items }
-            return out
         }
+        return (items, !report.incomplete)
     }
 
     /// The rows in order, each title shown in at most one row: a title already in an earlier

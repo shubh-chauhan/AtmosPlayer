@@ -61,6 +61,8 @@ enum TrackMemory {
             var s = 0
             if t.language?.lowercased() == wanted.language?.lowercased() { s += 8 }
             else if wanted.language != nil { return 0 }
+            // Remembered without a language: a track that has one is only the same if it's named so.
+            else if t.name != wanted.name { return 0 }
             if t.isCommentary != wanted.isCommentary { return 0 }
             if t.name == wanted.name { s += 4 }
             if t.codec == wanted.codec { s += 2 }

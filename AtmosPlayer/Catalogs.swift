@@ -83,6 +83,21 @@ enum CatalogSource: Codable, Hashable {
            saved.savedAt > CatalogCache.staleBefore {
             return saved.items
         }
+        let report = LoadReport()
+        let items = await LoadReport.$current.withValue(report) { await fetchPage(after: count, addons: addons) }
+        if Task.isCancelled { report.incomplete = true }
+        // A page cut short (left the screen, lost the connection) isn't kept: it would be shown
+        // with titles missing until it expires.
+        if report.incomplete {
+            LoadReport.current?.incomplete = true
+        } else if count == 0, !items.isEmpty, !isCinemeta {
+            CatalogCache.save(cacheKey, items)
+        }
+        return items
+    }
+
+    @MainActor
+    private func fetchPage(after count: Int, addons: [InstalledAddon]) async -> [MetaPreview] {
         let items: [MetaPreview]
         switch self {
         case let .cinemeta(type, id, genre):
@@ -104,9 +119,15 @@ enum CatalogSource: Codable, Hashable {
             for part in parts { lists.append(await part.load(after: count, addons: addons)) }
             items = Self.weave(lists)
         }
-        if count == 0, !items.isEmpty { CatalogCache.save(cacheKey, items) }
         return items
     }
+}
+
+/// Whether anything a list needed went unanswered while it loaded, noted by the requests below it.
+@MainActor
+final class LoadReport {
+    @TaskLocal static var current: LoadReport?
+    var incomplete = false
 }
 
 extension CatalogSource {
@@ -211,7 +232,10 @@ enum TMDBCatalog {
         items.append(URLQueryItem(name: "language", value: TMDB.language))
         items.append(URLQueryItem(name: "page", value: String(page)))
         guard let data = await TMDB.get(path, items),
-              let decoded = try? JSONDecoder().decode(Page.self, from: data) else { return [] }
+              let decoded = try? JSONDecoder().decode(Page.self, from: data) else {
+            LoadReport.current?.incomplete = true
+            return []
+        }
         let list: [(Item, IDMap.TMDBRef)] = decoded.results.compactMap(\.value).compactMap { item in
             let media = kind ?? item.media_type
             guard media == "movie" || media == "tv" else { return nil }   // trending/all also lists people
@@ -289,19 +313,21 @@ enum TMDBCatalog {
             if let known = IDMap.imdb(forTMDB: ref) { out[ref] = known } else { missing.append(ref) }
         }
         guard !missing.isEmpty else { return out }
-        let found = await withTaskGroup(of: (IDMap.TMDBRef, String?).self) { group in
+        // The last value: TMDB answered (perhaps that it has no IMDb id).
+        let found = await withTaskGroup(of: (IDMap.TMDBRef, String?, Bool).self) { group in
             for ref in missing {
                 group.addTask {
                     guard let data = await TMDB.get("/\(ref.kind.rawValue)/\(ref.id)/external_ids"),
-                          let ids = try? JSONDecoder().decode(ExternalIDs.self, from: data) else { return (ref, nil) }
-                    return (ref, ids.imdb_id)
+                          let ids = try? JSONDecoder().decode(ExternalIDs.self, from: data) else { return (ref, nil, false) }
+                    return (ref, ids.imdb_id, true)
                 }
             }
-            var result: [(IDMap.TMDBRef, String?)] = []
+            var result: [(IDMap.TMDBRef, String?, Bool)] = []
             for await answer in group { result.append(answer) }
             return result
         }
-        for (ref, imdb) in found {
+        if found.contains(where: { !$0.2 }) { LoadReport.current?.incomplete = true }
+        for (ref, imdb, _) in found {
             guard let imdb, imdb.hasPrefix("tt") else { continue }
             IDMap.record(imdb: imdb, tmdb: ref)
             out[ref] = imdb
