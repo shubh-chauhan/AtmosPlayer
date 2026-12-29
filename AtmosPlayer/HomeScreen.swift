@@ -207,7 +207,7 @@ struct HomeScreen: View {
             }
         }
         // A page opening, however it was tapped.
-        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } }
+        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } else if new < old { Haptics.back() } }
         .task(id: coordinator.pendingResume) {
             guard let id = coordinator.pendingResume else { return }
             coordinator.pendingResume = nil
@@ -666,7 +666,7 @@ struct HeroCarousel: View {
                     }
                     .buttonStyle(PressScaleButtonStyle(scale: 0.9))
                     .foregroundStyle(.white)
-                    .sensoryFeedback(.selection, trigger: trailerMuted)
+                    .sensoryFeedback(Haptics.selectFeedback, trigger: trailerMuted)
                     .accessibilityLabel(trailerMuted ? "Turn trailer sound on" : "Mute trailer")
                     // Below the status bar (the carousel runs under it).
                     .padding(.top, Self.topInset + 8)
@@ -1191,7 +1191,7 @@ struct CatalogGridScreen: View {
         .scrollIndicators(.hidden)
         .navigationTitle(route.title)
         .navigationBarTitleDisplayMode(.large)
-        .sensoryFeedback(.selection, trigger: LoadKey(type: type, catalog: catalog))
+        .sensoryFeedback(Haptics.selectFeedback, trigger: LoadKey(type: type, catalog: catalog))
         .task(id: LoadKey(type: type, catalog: catalog)) {
             // Back from a title: the grid stays as it was (pages loaded, place in it).
             let key = LoadKey(type: type, catalog: catalog)

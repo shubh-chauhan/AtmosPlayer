@@ -135,30 +135,35 @@ enum Haptics {
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
     private static let soft = UIImpactFeedbackGenerator(style: .soft)
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
-    private static let choice = UISelectionFeedbackGenerator()
+    private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
     private static let outcome = UINotificationFeedbackGenerator()
 
     /// Call when a tap is likely next (the controls came up).
     static func prepare() {
         medium.prepare()
-        light.prepare()
+        heavy.prepare()
+        rigid.prepare()
     }
 
     /// Something starts playing; play and pause; holding for 2x.
-    static func play() { fire(medium, 1) }
+    static func play() { fire(heavy, 0.9) }
     /// A skip.
-    static func skip() { fire(light, 0.8) }
+    static func skip() { fire(medium, 1) }
     /// A button, or a page opening.
-    static func button() { fire(light, 0.5) }
+    static func button() { fire(medium, 0.75) }
+    /// Going back a page: softer than opening one.
+    static func back() { fire(light, 0.9) }
     /// Something taken hold of or let go: the timeline, 2x, fill and fit.
-    static func grab() { fire(soft, 0.7) }
+    static func grab() { fire(soft, 1) }
     /// The end of a slider's travel.
-    static func edge() { fire(rigid, 0.6) }
-    /// One of several choices picked, or a value stepped.
-    static func select() {
-        choice.selectionChanged()
-        choice.prepare()
-    }
+    static func edge() { fire(rigid, 1) }
+    /// One of several choices picked, or a value stepped: a crisp tick. (Apple's own selection
+    /// tick is so faint that it goes unnoticed.)
+    static func select() { fire(rigid, 0.65) }
+    /// The same three for `sensoryFeedback`.
+    static let selectFeedback = SensoryFeedback.impact(flexibility: .rigid, intensity: 0.65)
+    static let buttonFeedback = SensoryFeedback.impact(weight: .medium, intensity: 0.75)
+    static let lockFeedback = SensoryFeedback.impact(weight: .heavy, intensity: 0.9)
 
     /// It worked: added, installed, signed in.
     static func success() { notify(.success) }
@@ -167,7 +172,7 @@ enum Haptics {
     /// Something was cleared or signed out.
     static func warning() { notify(.warning) }
     /// One thing taken off a list.
-    static func removed() { fire(rigid, 0.7) }
+    static func removed() { fire(rigid, 0.9) }
     /// A mark that goes on (My List, watched) is confirmed; taking it off is only a tap.
     static func mark(_ on: Bool) { if on { success() } else { button() } }
 

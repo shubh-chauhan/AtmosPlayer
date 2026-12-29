@@ -519,7 +519,7 @@ struct MetaDetailView: View {
                                                  background: background, logo: logo))
                     }
                 }
-                .sensoryFeedback(trigger: saved) { _, on in on ? SensoryFeedback.success : SensoryFeedback.impact(weight: .light) }
+                .sensoryFeedback(trigger: saved) { _, on in on ? SensoryFeedback.success : Haptics.buttonFeedback }
 
                 if let trailer = MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []).first,
                    let url = URL(string: "https://www.youtube.com/watch?v=\(trailer)") {
@@ -534,7 +534,7 @@ struct MetaDetailView: View {
                             watched.set([movieRef.videoId], watched: !done, metaId: ref.id, type: "movie", videoIds: nil)
                         }
                     }
-                    .sensoryFeedback(trigger: done) { _, on in on ? SensoryFeedback.success : SensoryFeedback.impact(weight: .light) }
+                    .sensoryFeedback(trigger: done) { _, on in on ? SensoryFeedback.success : Haptics.buttonFeedback }
                 }
 
                 if trakt.connected, ref.id.hasPrefix("tt") {
@@ -636,7 +636,7 @@ struct MetaDetailView: View {
             .onAppear { proxy.scrollTo(season, anchor: .center) }
             .onChange(of: season) { _, new in withAnimation(.snappy) { proxy.scrollTo(new, anchor: .center) } }
         }
-        .sensoryFeedback(.selection, trigger: season)
+        .sensoryFeedback(Haptics.selectFeedback, trigger: season)
     }
 
     /// Where an episode's picture is looked for when its own doesn't load, best first: TMDB's

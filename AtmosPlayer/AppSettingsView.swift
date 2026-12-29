@@ -314,7 +314,7 @@ struct AppSettingsView: View {
             .readableWidth()
             .navigationTitle("Settings")
             // The menus; switches have their own.
-            .sensoryFeedback(.selection, trigger: menuChoices)
+            .sensoryFeedback(Haptics.selectFeedback, trigger: menuChoices)
             .confirmationDialog("Clear Continue Watching on this \(Device.name)?", isPresented: $confirmClearWatch,
                                 titleVisibility: .visible) {
                 Button("Clear", role: .destructive) { Haptics.warning(); watch.clearAll() }

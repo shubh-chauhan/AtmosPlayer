@@ -63,6 +63,8 @@ fileprivate final class TrailerRemote {
         let play = running && UIApplication.shared.applicationState != .background
         // Asked to play only once playback is allowed again: asked sooner, the video refused and
         // the trailer never came back.
+        // Asked both ways, so the sound ends with the tap.
+        if !play { web.evaluateJavaScript("window.player && player.pauseVideo && player.pauseVideo()") }
         web.setAllMediaPlaybackSuspended(!play) { [weak self, weak web] in
             guard play, let self, let web, self.running, self.web === web else { return }
             web.evaluateJavaScript("window.player && player.playVideo && player.playVideo()")
@@ -87,8 +89,11 @@ final class TrailerPool {
 
     private var parked: [Parked] = []
     fileprivate let remotes = NSHashTable<TrailerRemote>.weakObjects()
-    /// Trailers YouTube refused to play here (an error, not a slow start): skipped for the session.
-    var refused = Set<String>()
+    /// Trailers YouTube kept refusing (an error, not a slow start), and when. Skipped for a while
+    /// only: it also refuses ones it plays a minute later.
+    private var refusals: [String: Date] = [:]
+    func refuse(_ id: String) { refusals[id] = Date() }
+    func isRefused(_ id: String) -> Bool { refusals[id].map { Date().timeIntervalSince($0) < 300 } ?? false }
     /// Each paused player holds a few MB of video; three covers swiping back a page or two
     /// and the title you just opened.
     private let limit = 3
@@ -158,6 +163,9 @@ struct TrailerBackdrop: View {
     @Environment(\.tabShown) private var tabShown
     @State private var remote = TrailerRemote()
     @State private var armed = false
+    /// The page is on its way out (or covered): the back button was tapped, a page pushed, the
+    /// tab changed. SwiftUI only says so once the animation is over.
+    @State private var leaving = false
     @State private var showing = false
     /// The video is moving (reported by the player).
     @State private var playing = false
@@ -170,7 +178,7 @@ struct TrailerBackdrop: View {
     @State private var skipped = Set<String>()
 
     private var candidates: [String] {
-        youtubeIds.filter { !skipped.contains($0) && !TrailerPool.shared.refused.contains($0) }
+        youtubeIds.filter { !skipped.contains($0) && !TrailerPool.shared.isRefused($0) }
     }
     /// The one this card settled on: a longer list arriving later doesn't swap the video mid-play.
     @State private var picked: String?
@@ -179,16 +187,16 @@ struct TrailerBackdrop: View {
         return candidates.first
     }
 
-    /// Gives up on this trailer for the next one. A refused one is never tried again; a slow one
+    /// Gives up on this trailer for the next one. A refused one isn't tried for a few minutes; a slow one
     /// is only left if there is another to try.
     private func tryNext(after failed: String, refused: Bool) {
-        if refused { TrailerPool.shared.refused.insert(failed) }
+        if refused { TrailerPool.shared.refuse(failed) }
         guard refused || candidates.count > 1 else { return }
         skipped.insert(failed)
     }
 
     private var wanted: Bool {
-        youtubeId != nil && active && tabShown && enabled && scenePhase == .active && TrailerPreviews.allowed
+        youtubeId != nil && active && !leaving && tabShown && enabled && scenePhase == .active && TrailerPreviews.allowed
     }
 
     private struct Key: Equatable {
@@ -234,6 +242,17 @@ struct TrailerBackdrop: View {
                     .background(.black.opacity(0.7)).foregroundStyle(.yellow)
             }
         }
+        .background {
+            PageWatcher { shown in
+                // At once, while the page is still sliding away.
+                if !shown { remote.run(false) }
+                Task { @MainActor in
+                    leaving = !shown
+                    // A swipe back that was let go of: carries on where it was.
+                    if shown, wanted, armed { remote.run(true) }
+                }
+            }
+        }
         .allowsHitTesting(false)
         .onChange(of: showing) { _, value in onShowing(value) }
         // Stopped at once, before any fade. The task below starts it again when it is wanted; it
@@ -274,8 +293,9 @@ struct TrailerBackdrop: View {
             picked = youtubeId
             armed = true
             // Still not moving after a while (YouTube stuck on a check or a spinner): next one.
+            // Long enough for the page to have asked again after a refusal.
             guard let tried = youtubeId else { return }
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard !Task.isCancelled, !playing else { return }
             tryNext(after: tried, refused: false)
         }
@@ -290,6 +310,36 @@ struct TrailerBackdrop: View {
             : CGSize(width: box.height * ratio, height: box.height)
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
+}
+
+/// Tells when the page it is on starts to leave the screen and when it starts to come back, which
+/// UIKit knows as the animation begins.
+private struct PageWatcher: UIViewControllerRepresentable {
+    let onChange: (Bool) -> Void
+
+    final class Controller: UIViewController {
+        var onChange: ((Bool) -> Void)?
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            onChange?(true)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onChange?(false)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        controller.onChange = onChange
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.onChange = onChange }
 }
 
 /// Holds the web view and keeps it the size of the SwiftUI frame (a parked player is moved
@@ -486,7 +536,7 @@ private struct YouTubeLoop: UIViewRepresentable {
         #p{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none}</style>
         </head><body><div id="p"></div>
         <script>
-        var player;
+        var player,refusals=0;
         function post(s){try{window.webkit.messageHandlers.yt.postMessage(s)}catch(e){}}
         function tell(m){var f=document.querySelector('iframe');if(f&&f.contentWindow){f.contentWindow.postMessage({atmosMuted:m},'*')}}
         function setMuted(m){tell(m);if(!player||!player.mute)return;if(m){player.mute()}else{setTimeout(function(){player.unMute();player.setVolume(100)},80)}}
@@ -501,7 +551,10 @@ private struct YouTubeLoop: UIViewRepresentable {
             events:{
               onReady:function(e){post('ready');e.target.mute();tell(true);\(muted ? "" : "setMuted(false);")e.target.playVideo()},
               onStateChange:function(e){post(e.data)},
-              onError:function(e){post('error '+e.data);post(-2)}
+              // YouTube often refuses a trailer it plays when asked again a moment later. Not
+              // for a wrong (2) or removed (100) one.
+              onError:function(e){post('error '+e.data);
+                if(e.data!==2&&e.data!==100&&refusals++<4){setTimeout(function(){player.loadVideoById('\(safe)',4)},700)}else{post(-2)}}
             }});
         }
         </script>

@@ -265,7 +265,7 @@ struct PlayerView: View {
                 }
             }
             .coordinateSpace(.named(SubtitleOverlay.space))
-            .sensoryFeedback(.impact(weight: .medium), trigger: locked)
+            .sensoryFeedback(Haptics.lockFeedback, trigger: locked)
             .sensoryFeedback(.error, trigger: loadError) { _, new in new != nil }
             .animation(.easeInOut(duration: 0.35), value: starting)
             .animation(.spring(response: 0.35, dampingFraction: 0.9), value: sidePanel)

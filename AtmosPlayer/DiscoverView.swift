@@ -236,6 +236,8 @@ struct CardButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .brightness(configuration.isPressed ? -0.06 : 0)
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            // Woken as the finger lands, so the tap is felt with the page opening, not after it.
+            .onChange(of: configuration.isPressed) { _, pressed in if pressed { Haptics.prepare() } }
     }
 }
 
@@ -528,7 +530,7 @@ struct SearchScreen: View {
                 }
             }
         }
-        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } }
+        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } else if new < old { Haptics.back() } }
         // "Search Atmos Player for …" from Siri or Shortcuts. On the stack: its root page isn't
         // on screen while a title is open.
         .task(id: router.revision) {

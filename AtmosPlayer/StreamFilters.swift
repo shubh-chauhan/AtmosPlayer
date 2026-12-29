@@ -329,7 +329,7 @@ struct StreamFilterBar: View {
             }
         }
         .padding(.vertical, 6)
-        .sensoryFeedback(.selection, trigger: sort)
+        .sensoryFeedback(Haptics.selectFeedback, trigger: sort)
     }
 
     private func chip(_ value: StreamFilter) -> some View {
