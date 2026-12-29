@@ -10,7 +10,7 @@ import Foundation
 @MainActor
 enum KitsuMap {
     private static var saved: [String: IDMap.TMDBRef] = load()
-    /// Ids with no TMDB match, not asked again for a day.
+    /// Ids with no TMDB match, or no answer (the two look the same here): not asked again for ten minutes.
     private static var misses: [String: Date] = [:]
     private static var inflight: [String: Task<IDMap.TMDBRef?, Never>] = [:]
     private static var pendingSave: Task<Void, Never>?
@@ -28,7 +28,7 @@ enum KitsuMap {
     static func tmdb(for id: String) async -> IDMap.TMDBRef? {
         guard TMDB.isConfigured, let number = kitsuNumber(id) else { return nil }
         if let known = saved[number] { return known }
-        if let miss = misses[number], Date().timeIntervalSince(miss) < 24 * 3600 { return nil }
+        if let miss = misses[number], Date().timeIntervalSince(miss) < 600 { return nil }
         if let running = inflight[number] { return await running.value }
         let task = Task<IDMap.TMDBRef?, Never> { await lookUp(number) }
         inflight[number] = task

@@ -283,6 +283,11 @@ struct AppSettingsView: View {
                         Haptics.success()
                         ImagePipeline.shared.clearAll()
                         cacheCleared = true
+                        // New pictures fill it again, so it can be cleared again.
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            cacheCleared = false
+                        }
                     }
                     .disabled(cacheCleared)
                     Button("Clear Continue Watching", role: .destructive) { confirmClearWatch = true }

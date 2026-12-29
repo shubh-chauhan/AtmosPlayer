@@ -140,7 +140,9 @@ final class WatchedStore: ObservableObject {
         records[metaId] = record
         save()
         onChange?(metaId, type, record.videos, videoIds, ids, watched)
-        if byHand { onMarkByHand?(metaId, type, ids, watched) }
+        // Trakt counts every mark it is sent as another play, so what it has already is left out.
+        let news = watched ? ids.filter { !(record.trakt?.contains($0) ?? false) } : ids
+        if byHand, !news.isEmpty { onMarkByHand?(metaId, type, news, watched) }
     }
 
     /// A movie or episode played to the end.

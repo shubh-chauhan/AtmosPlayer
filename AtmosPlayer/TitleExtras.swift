@@ -302,6 +302,8 @@ struct PersonScreen: View {
     @State private var movies: [MetaPreview] = []
     @State private var series: [MetaPreview] = []
     @State private var loading = true
+    /// Every title was answered for: nothing to ask again.
+    @State private var complete = false
     @State private var info = PersonInfo()
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
@@ -366,8 +368,22 @@ struct PersonScreen: View {
         }
         .task {
             // Back from one of the titles: they are still here.
-            guard movies.isEmpty, series.isEmpty else { return }
-            if TMDB.isConfigured, let known = await TMDBCatalog.filmography(name: route.name, id: route.tmdbId), !known.isEmpty {
+            guard !complete else { return }
+            loading = movies.isEmpty && series.isEmpty
+            let report = LoadReport()
+            var found: [MetaPreview]?
+            if TMDB.isConfigured {
+                found = await LoadReport.$current.withValue(report) {
+                    await TMDBCatalog.filmography(name: route.name, id: route.tmdbId)
+                }
+            }
+            // Left while it loaded: asked again on the way back.
+            guard !Task.isCancelled else { return }
+            if let known = found, !known.isEmpty {
+                // Some titles went unanswered: shown as it is, and filled in on the next visit.
+                complete = !report.incomplete
+                // A second try that got less than is on screen changes nothing.
+                guard known.count >= movies.count + series.count else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     movies = known.filter { $0.type == "movie" }
                     series = known.filter { $0.type == "series" }
@@ -378,6 +394,10 @@ struct PersonScreen: View {
             async let m = Cinemeta.search(type: "movie", route.name)
             async let s = Cinemeta.search(type: "series", route.name)
             let (foundMovies, foundSeries) = await (m, s)
+            guard !Task.isCancelled else { return }
+            // Still nothing but an earlier answer: that one stays.
+            guard movies.isEmpty, series.isEmpty else { return }
+            complete = !(foundMovies.isEmpty && foundSeries.isEmpty)
             withAnimation(.easeOut(duration: 0.2)) {
                 movies = foundMovies.filter { $0.poster != nil }
                 series = foundSeries.filter { $0.poster != nil }

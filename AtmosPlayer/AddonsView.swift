@@ -148,7 +148,10 @@ struct AddonsView: View {
         serverURL = normalized
         checkingServer = true
         defer { checkingServer = false }
-        if let problem = await StreamingServer.check(normalized) {
+        let problem = await StreamingServer.check(normalized)
+        // Removed while it was being asked.
+        guard serverURL == normalized else { return }
+        if let problem {
             Haptics.error()
             serverOK = false
             serverStatus = "Saved, but the server didn't answer: \(problem)"

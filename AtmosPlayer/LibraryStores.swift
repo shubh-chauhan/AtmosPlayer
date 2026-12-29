@@ -395,7 +395,9 @@ final class PlayerCoordinator: ObservableObject {
     var saveCurrent: (() -> Void)?
 
     func play(_ item: PlayItem) {
-        if current != nil { saveCurrent?() }
+        // Also while a player just closed is still fading out: it hasn't saved yet then, and it
+        // won't once this title has taken its place. (Cleared once it has saved.)
+        saveCurrent?()
         current = item
     }
 }

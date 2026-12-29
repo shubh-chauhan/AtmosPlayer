@@ -403,6 +403,14 @@ final class Recommender: ObservableObject {
     var becauseRows: [HomeSection] { rows.filter { $0.id.hasPrefix("because-") } }
 
     func refresh(watch: WatchStore, favorites: FavoritesStore, library: [MetaRef], force: Bool = false) async {
+        let report = LoadReport()
+        await LoadReport.$current.withValue(report) {
+            await rebuild(watch: watch, favorites: favorites, library: library, force: force, report: report)
+        }
+    }
+
+    private func rebuild(watch: WatchStore, favorites: FavoritesStore, library: [MetaRef], force: Bool,
+                         report: LoadReport) async {
         guard TMDB.isConfigured, !building else { return }
         let abandoned = ViewingLog.shared.abandoned(watch.entries)
         let signals = TasteSignals.collect(records: WatchedStore.shared.records, watching: watch.entries,
@@ -550,7 +558,10 @@ final class Recommender: ObservableObject {
         // Nothing came back at all (offline): the rows stay, and the next visit asks again.
         guard !built.isEmpty || ![allSeeded, traktPicks, fromFavorites, popular, gems, newToYou].allSatisfy(\.isEmpty) else { return }
         lastKey = key
-        lastBuild = Date()
+        // Partly unanswered (the connection dropped): asked again in ten minutes, not six hours,
+        // and a shorter set doesn't replace a fuller one.
+        lastBuild = report.incomplete ? Date().addingTimeInterval(-6 * 3600 + 600) : Date()
+        if report.incomplete, built.count < rows.count { return }
         withAnimation(.easeOut(duration: 0.25)) { rows = built }
         let saved = built.map { SavedRow(id: $0.id, title: $0.title, style: $0.style, items: $0.items) }
         let url = Self.url

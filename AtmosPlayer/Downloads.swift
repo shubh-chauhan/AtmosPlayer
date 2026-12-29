@@ -296,9 +296,10 @@ final class DownloadStore: NSObject, ObservableObject {
 
 extension DownloadStore {
     /// A "still downloading…" clip some services send in place of a film: far too small for one,
-    /// or a sliver of the copy it would replace.
+    /// or a small sliver of the copy it would replace. (Past 200 MB it's a real, smaller version:
+    /// a 2.5 GB film may replace a 60 GB one.)
     nonisolated static func isStandIn(size: Int64, replacing older: Int64?) -> Bool {
-        size < 5_000_000 || size < (older ?? 0) / 20
+        size < 5_000_000 || (size < 200_000_000 && size < (older ?? 0) / 20)
     }
 
     enum Body { case video, playlist, message }

@@ -570,7 +570,8 @@ enum MetaResolver {
                 break
             }
         }
-        if final, let chosen { rememberHero(memoKey, chosen) } else if unknown { heroForNow[memoKey] = chosen }
+        // TMDB's own picture that didn't load this time isn't given up for good.
+        if final, let chosen, art == nil || chosen == art { rememberHero(memoKey, chosen) } else if unknown { heroForNow[memoKey] = chosen }
         return chosen ?? fallbacks.first
     }
 

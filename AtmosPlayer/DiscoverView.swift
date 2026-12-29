@@ -68,6 +68,8 @@ struct BrowseDestinations: ViewModifier {
             }
             .navigationDestination(for: StreamsRoute.self) { route in
                 StreamsView(video: route.video, queue: route.queue, startOver: route.startOver)
+                    // One list per title, as above: another title's streams must not stay on it.
+                    .id(route)
             }
             .navigationDestination(for: CatalogRoute.self) { route in
                 CatalogGridScreen(route: route)

@@ -597,6 +597,7 @@ struct MetaDetailView: View {
                     ForEach(seasons, id: \.self) { number in
                         let ids = orderedVideos.filter { $0.season == number }.map(\.id)
                         let complete = !ids.isEmpty && ids.allSatisfy(isWatched)
+                        let aired = orderedVideos.filter { $0.season == number && !$0.upcoming }.map(\.id)
                         Button {
                             withAnimation(.spring(duration: 0.3)) { season = number }
                         } label: {
@@ -619,10 +620,11 @@ struct MetaDetailView: View {
                         .accessibilityAddTraits(season == number ? .isSelected : [])
                         .accessibilityValue(complete ? "Watched" : "")
                         .contextMenu {
-                            if complete {
+                            // Only what has aired is marked: a ✓ on a later episode would hide it when it comes out.
+                            if complete || (!aired.isEmpty && aired.allSatisfy(isWatched)) {
                                 Button("Mark Season as Unwatched", systemImage: "circle") { mark(ids, false) }
-                            } else {
-                                Button("Mark Season as Watched", systemImage: "checkmark.circle") { mark(ids, true) }
+                            } else if !aired.isEmpty {
+                                Button("Mark Season as Watched", systemImage: "checkmark.circle") { mark(aired, true) }
                             }
                         }
                     }
@@ -668,7 +670,9 @@ struct MetaDetailView: View {
                         if done {
                             Button("Mark as Unwatched", systemImage: "circle") { mark([video.id], false) }
                         } else {
-                            Button("Mark as Watched", systemImage: "checkmark.circle") { mark([video.id], true) }
+                            if !video.upcoming {
+                                Button("Mark as Watched", systemImage: "checkmark.circle") { mark([video.id], true) }
+                            }
                             Button("Mark All Up to Here as Watched", systemImage: "checkmark.circle.badge.questionmark") {
                                 markThrough(video)
                             }
@@ -698,10 +702,11 @@ struct MetaDetailView: View {
         Haptics.mark(on)
     }
 
-    /// This episode and every regular episode before it.
+    /// This episode and every regular episode before it that has aired.
     private func markThrough(_ video: StremioMeta.Video) {
         guard let index = orderedVideos.firstIndex(where: { $0.id == video.id }) else { return }
-        let ids = orderedVideos[...index].filter { $0.season != 0 || video.season == 0 }.map(\.id)
+        let ids = orderedVideos[...index].filter { ($0.season != 0 || video.season == 0) && !$0.upcoming }.map(\.id)
+        guard !ids.isEmpty else { return }
         mark(ids, true)
     }
 

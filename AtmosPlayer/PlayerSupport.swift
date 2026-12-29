@@ -661,6 +661,8 @@ enum VideoPreferences {
 
 struct ChapterListPanel: View {
     let engine: AetherEngine
+    /// Opens the title again at a time: the engine can't seek once it has ended.
+    let onReplay: (Double) -> Void
     let onPick: () -> Void
 
     var body: some View {
@@ -668,7 +670,11 @@ struct ChapterListPanel: View {
             ForEach(engine.mediaChapters) { chapter in
                 PanelRow(title: chapter.name.isEmpty ? "Chapter \(chapter.id + 1)" : chapter.name,
                          detail: formatTime(chapter.startSeconds), selected: false) {
-                    Task { await engine.seek(to: chapter.startSeconds) }
+                    if engine.state == .ended {
+                        onReplay(chapter.startSeconds)
+                    } else {
+                        Task { await engine.seek(to: chapter.startSeconds) }
+                    }
                     onPick()
                 }
             }

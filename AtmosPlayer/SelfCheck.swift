@@ -576,6 +576,23 @@ enum SelfCheck {
         expect(DownloadStore.isStandIn(size: 1_500_000, replacing: nil), "a tiny clip isn't the film")
         expect(DownloadStore.isStandIn(size: 40_000_000, replacing: 8_000_000_000), "a sliver doesn't replace a good copy")
         expect(!DownloadStore.isStandIn(size: 2_000_000_000, replacing: 8_000_000_000), "a smaller version does")
+        expect(!DownloadStore.isStandIn(size: 2_500_000_000, replacing: 60_000_000_000)
+               && !DownloadStore.isStandIn(size: 600_000_000, replacing: 15_000_000_000), "nor is a much smaller one a clip")
+
+        // Which chapter the end credits are.
+        func credits(_ names: String...) -> Int? { CreditsChapter.index(in: names) }
+        for name in ["Credits", "End Credits", "EndCredits", "end_credits", "Outro", "Ending", "Ending 2", "End Titles",
+                     "Closing", "Closing Credits", "Closing Theme"] {
+            expect(credits("Part 1", name) == 1, "\(name) is the credits")
+        }
+        for name in ["Descending", "The Pending Case", "Defending", "Closing In", "Post-Credits Scene", "Mid-Credit Scene", "Epilogue"] {
+            expect(credits("Part 1", name) == nil, "\(name) isn't the credits")
+        }
+        expect(credits("Part 1", "End Credits", "Post-Credits Scene") == 1, "the credits, not the scene after them")
+        expect(CreditsChapter.isScene("Post-Credits Scene") && CreditsChapter.isScene("After the Credits")
+               && CreditsChapter.isScene("Epilogue") && !CreditsChapter.isScene("End Credits")
+               && !CreditsChapter.isScene("Preview"), "what counts as a scene after the credits")
+
         expect(body("{\"error\":1}") == .message && body("\n <!DOCTYPE html>") == .message && body("") == .message, "an error text isn't a film")
         expect(body("#EXTM3U\n") == .playlist, "a playlist isn't a file")
         expect(DownloadStore.body(Data([0x1A, 0x45, 0xDF, 0xA3])) == .video && DownloadStore.body(Data([0, 0, 0, 0x20, 0x66])) == .video, "MKV and MP4 are")

@@ -424,7 +424,7 @@ struct PlayerView: View {
                                 subtitleBackground: $subtitleBackground, skipSeconds: $skipSeconds,
                                 memoryKey: trackKey)
         case .chapters:
-            ChapterListPanel(engine: engine) { closePanel() }
+            ChapterListPanel(engine: engine, onReplay: { replay(at: $0) }) { closePanel() }
         case .streams:
             if let video = item.watch {
                 PlayerStreamsPanel(video: video, current: item.stream) { stream in switchStream(to: stream) }
@@ -926,7 +926,8 @@ struct PlayerView: View {
         // A stand-in clip ("still downloading…") isn't the episode: nothing follows it.
         guard engine.duration >= PlaybackEnd.shortestTitle else { return }
         guard sleepChoice != SleepTimer.endOfEpisode else { return }
-        guard !item.queue.isEmpty, nextState == .idle, Prefs.bool(Prefs.autoplayNext, default: true) else { return }
+        // A lookup that failed earlier is tried again here.
+        guard !item.queue.isEmpty, nextState == .idle || nextState == .failed, Prefs.bool(Prefs.autoplayNext, default: true) else { return }
         let seconds = UserDefaults.standard.object(forKey: Prefs.nextCountdown) as? Int ?? 8
         nextState = .countdown(seconds)
         countdownTask?.cancel()
@@ -1337,6 +1338,8 @@ struct PlayerView: View {
                 Button {
                     Haptics.button()
                     recoveries = 0
+                    // Asked to play: a sleep timer that ran out on this error no longer holds it.
+                    sleepWhenLoaded = false
                     Task { await load() }
                 } label: {
                     Text("Try Again")
@@ -1541,11 +1544,10 @@ struct UpNextOverlay: View {
     private var credits: (start: Double, known: Bool)? {
         let duration = engine.duration
         guard duration > PlaybackEnd.shortestTitle else { return nil }
-        if let chapter = engine.mediaChapters.last(where: { chapter in
-            let name = chapter.name.lowercased()
-            return ["credit", "outro", "ending", "end title", "closing"].contains { name.contains($0) }
-        }), chapter.startSeconds > duration * 0.6 {
-            return (chapter.startSeconds, true)
+        let chapters = engine.mediaChapters
+        if let index = CreditsChapter.index(in: chapters.map(\.name)), chapters[index].startSeconds > duration * 0.6 {
+            // A scene after the credits: the card shows, but nothing counts down over the scene.
+            return (chapters[index].startSeconds, !chapters[(index + 1)...].contains { CreditsChapter.isScene($0.name) })
         }
         // No chapter: about the last 3 % (45 s to 2 min), where credits usually roll. Only a
         // guess, so the card shows without a countdown: the ending is never cut off.
@@ -1727,7 +1729,12 @@ struct ScrubBar: View {
                 .accessibilityValue("\(formatTime(shownTime)) of \(formatTime(engine.duration))")
                 .accessibilityAdjustableAction { direction in
                     let step: Double = direction == .increment ? 10 : -10
-                    Task { await engine.seek(to: engine.lastSeekable(max(clock.currentTime + step, 0))) }
+                    let target = engine.lastSeekable(max(clock.currentTime + step, 0))
+                    if engine.state == .ended, let onReplay {
+                        onReplay(target)
+                    } else {
+                        Task { await engine.seek(to: target) }
+                    }
                 }
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: scrubbing)
                 .gesture(
@@ -2157,6 +2164,26 @@ extension AetherEngine {
     /// paused, so the next episode never came up and Play began again from the start.
     func lastSeekable(_ seconds: Double) -> Double {
         duration > 0 ? min(seconds, max(duration - 1, 0)) : seconds
+    }
+}
+
+/// Finds the end credits by chapter name.
+enum CreditsChapter {
+    /// The last chapter named like end credits. Whole words only: "Descending" isn't "Ending".
+    static func index(in names: [String]) -> Int? {
+        names.lastIndex { name in
+            !isScene(name) && matches(name, "(?<![a-z])((end)?credits?|outro|ending|end titles?)(?![a-z])"
+                + "|(?<![a-z])closing(?=[^a-z]*$|[^a-z]+(credit|title|theme|song))")
+        }
+    }
+
+    /// Story that comes after (or between) the credits.
+    static func isScene(_ name: String) -> Bool {
+        matches(name, "(post|mid|after)[^a-z]*(the[^a-z]+)?(end[^a-z]*)?credit|(?<![a-z])(epilogue|stinger)(?![a-z])")
+    }
+
+    private static func matches(_ name: String, _ pattern: String) -> Bool {
+        name.lowercased().range(of: pattern, options: .regularExpression) != nil
     }
 }
 
