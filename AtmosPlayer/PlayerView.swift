@@ -11,6 +11,7 @@ struct PlayerView: View {
     /// layout depends on changes. Child views observe the engine for their own parts.
     let engine: AetherEngine
     @StateObject private var status = PlayerStatus()
+    @ObservedObject private var connection = Connection.shared
     @EnvironmentObject private var watch: WatchStore
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var coordinator: PlayerCoordinator
@@ -42,6 +43,8 @@ struct PlayerView: View {
     @State private var hud: AdjustmentHUD?
     @State private var swipeKind: SwipeAdjustment?
     @State private var swipeStart = 0.0
+    /// The level last set by this swipe, so the end's tick comes on reaching it, not on leaving it.
+    @State private var swipeLast = 0.0
     /// How far the finger had already moved when the swipe took hold, so the level doesn't jump.
     @State private var swipeOrigin: CGFloat = 0
     /// These reset themselves when the system cancels a gesture (Control Center, a call), which
@@ -138,14 +141,24 @@ struct PlayerView: View {
         self.engine = engine
     }
 
+    /// This title has been on screen. Later rebuilds (another audio track, audio sync, Dolby
+    /// Vision, back from the background) show a spinner, not the loading screen again, and
+    /// leave the open panel alone.
+    @State private var opened = false
+
     /// Until the picture (or, for audio-only, playback) is up, the loading screen shows.
-    private var starting: Bool {
+    private var starting: Bool { !opened && waitingForPicture }
+
+    private var waitingForPicture: Bool {
         loadError == nil
             && !status.hasFirstFrame
             && status.state != .playing
             && status.state != .paused
             && status.state != .ended
     }
+
+    /// Waiting for the network to come back before trying again.
+    private var offline: Bool { recovering && !connection.online && !item.url.isFileURL }
 
     /// Playback has really begun, so the position means something.
     private var hasStarted: Bool {
@@ -205,7 +218,7 @@ struct PlayerView: View {
                     BufferingIndicator(engine: engine)
                 }
                 if recovering && !starting {
-                    ProgressView("Reconnecting")
+                    ProgressView(offline ? "No internet connection. Waiting…" : "Reconnecting")
                         .controlSize(.large)
                         .tint(.white)
                         .foregroundStyle(.white)
@@ -256,6 +269,7 @@ struct PlayerView: View {
                                       artwork: item.watch?.background ?? item.poster,
                                       logo: ArtworkURL.logo(forMetaId: item.watch?.metaId),
                                       isTorrent: item.stream?.isTorrent == true,
+                                      offline: offline,
                                       onClose: { close() })
                         .transition(.opacity)
                 }
@@ -330,6 +344,9 @@ struct PlayerView: View {
             lastPlace.item = item.id
             lastPlace.seconds = seconds
         }
+        .onChange(of: waitingForPicture) { _, waiting in
+            if !waiting, loadError == nil { opened = true }
+        }
         .onChange(of: status.state) { _, state in
             if state == .playing { wasPlaying = true } else if state == .paused { wasPlaying = false }
             if state == .paused, scenePhase != .active, !engine.needsForegroundVideoRestore { playingWhenLeft = false }
@@ -339,6 +356,10 @@ struct PlayerView: View {
             }
             if state == .ended {
                 startNextCountdown()
+                // Nothing follows: the last frame alone looks frozen, so the controls come up.
+                if !nextState.busy, sidePanel == nil {
+                    withAnimation(.easeInOut(duration: 0.25)) { showControls = true }
+                }
             } else if state == .paused, case .countdown = nextState {
                 // Pausing stops the countdown. (Seeking back does too, see `onLeave`; a seek that
                 // lands inside the credits doesn't.)
@@ -500,15 +521,15 @@ struct PlayerView: View {
             swipeKind = kind
             swipeOrigin = value.translation.height
             swipeStart = kind == .brightness ? DeviceLevels.shared.brightness : DeviceLevels.shared.volume
+            swipeLast = swipeStart
             hudHideTask?.cancel()
         }
         guard let kind = swipeKind else { return }
         // A swipe across 60 % of the screen's height goes from 0 to full.
         let level = min(max(swipeStart - (value.translation.height - swipeOrigin) / (size.height * 0.6), 0), 1)
         // A tick as the level reaches empty or full, like the system's own sliders.
-        if (level == 0 || level == 1), hud?.kind != kind || hud?.value != level {
-            Haptics.edge()
-        }
+        if (level == 0 || level == 1), level != swipeLast { Haptics.edge() }
+        swipeLast = level
         switch kind {
         case .brightness:
             DeviceLevels.shared.brightness = level
@@ -623,6 +644,13 @@ struct PlayerView: View {
     private func holdControls() {
         menuHeld = true
         hideTask?.cancel()
+        // A menu closed without a choice reports nothing: don't hold them for good.
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled else { return }
+            menuHeld = false
+            scheduleHide()
+        }
     }
 
     private func interacted() {
@@ -1054,6 +1082,7 @@ struct PlayerView: View {
     }
 
     private func load() async {
+        opened = false
         loadError = nil
         skipTarget = nil
         // The engine numbers added subtitles afresh on every load (5: a retry left them dead).
@@ -1077,7 +1106,10 @@ struct PlayerView: View {
         // With the load: set afterwards it reopens the film and drops the audio track picked below.
         options.audioDelaySeconds = audioDelay
         options.httpHeaders = item.headers
-        options.preferredAudioLanguages = AudioPreferences.languages
+        // The language picked for this title last time leads, so it starts in it instead of
+        // starting in another and reloading.
+        options.preferredAudioLanguages = [TrackMemory.choice(for: trackKey)?.audio?.language].compactMap { $0 }
+            + AudioPreferences.languages
         options.preferredSubtitleLanguages = SubtitlePreferences.autoLanguages
         // Picture: the engine asks the screen itself what it can show (Dolby Vision, HDR10, HLG).
         options.dolbyVisionHandling = VideoPreferences.dolbyVisionOn(for: trackKey) ? .automatic : .baseLayerOnly
@@ -1251,7 +1283,8 @@ struct PlayerView: View {
         hideTask?.cancel()
         countdownTask?.cancel()
         sleepTask?.cancel()
-        if engine.state == .playing { engine.togglePlayPause() }
+        // Whatever it is doing: a skip still landing or a film just opening would sound otherwise.
+        engine.pause()
         // The screen glides back to the phone's brightness as the player fades out.
         PlayerBrightness.shared.leave()
         coordinator.current = nil

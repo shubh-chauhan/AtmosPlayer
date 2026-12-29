@@ -24,6 +24,8 @@ struct MetaDetailView: View {
     @State private var loading = true
     /// Every source was tried and none answered.
     @State private var loadFailed = false
+    /// The trailers have been looked up, so having none is final.
+    @State private var trailersKnown = false
     @State private var season: Int = 1
     @State private var expandedDescription = false
     @State private var similar: [MetaPreview] = []
@@ -313,7 +315,12 @@ struct MetaDetailView: View {
         }
         .task {
             let found = await MetaResolver.extras(for: ref)
-            if !Task.isCancelled, found != extras { withAnimation(.easeOut(duration: 0.3)) { extras = found } }
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.3)) {
+                    if found != extras { extras = found }
+                    trailersKnown = true
+                }
+            }
         }
         .navigationDestination(item: $streamsRoute) { route in
             StreamsView(video: route.video, queue: route.queue, startOver: route.startOver)
@@ -524,6 +531,12 @@ struct MetaDetailView: View {
                 if let trailer = MetaResolver.trailerList(meta?.trailerId, nil, extras?.trailers ?? []).first,
                    let url = URL(string: "https://www.youtube.com/watch?v=\(trailer)") {
                     HeroAction(symbol: "play.rectangle", label: "Trailer", wide: wide) { Haptics.button(); openURL(url) }
+                } else if !wide, !trailersKnown {
+                    // Its place is kept while it is looked up: the buttons share the width, so
+                    // one arriving late moved the others from under the finger.
+                    HeroAction(symbol: "play.rectangle", label: "Trailer", wide: wide) {}
+                        .disabled(true)
+                        .opacity(0.35)
                 }
 
                 if !isSeries {
@@ -599,6 +612,7 @@ struct MetaDetailView: View {
                         let complete = !ids.isEmpty && ids.allSatisfy(isWatched)
                         let aired = orderedVideos.filter { $0.season == number && !$0.upcoming }.map(\.id)
                         Button {
+                            Haptics.select()
                             withAnimation(.spring(duration: 0.3)) { season = number }
                         } label: {
                             HStack(spacing: 5) {
@@ -636,7 +650,6 @@ struct MetaDetailView: View {
             .onAppear { proxy.scrollTo(season, anchor: .center) }
             .onChange(of: season) { _, new in withAnimation(.snappy) { proxy.scrollTo(new, anchor: .center) } }
         }
-        .sensoryFeedback(Haptics.selectFeedback, trigger: season)
     }
 
     /// Where an episode's picture is looked for when its own doesn't load, best first: TMDB's

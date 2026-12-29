@@ -149,7 +149,10 @@ struct RootView: View {
     /// A link, Siri or iPhone search asked for a page: the player would hide it, so it closes
     /// (saving the place as usual).
     private func leavePlayer() {
-        if coordinator.current != nil { coordinator.current = nil }
+        guard coordinator.current != nil else { return }
+        // Quiet at once, not when the fade is over.
+        model.engine?.pause()
+        coordinator.current = nil
     }
 
     private var spotlightTitles: [MetaRef] {

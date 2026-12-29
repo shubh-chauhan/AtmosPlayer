@@ -98,12 +98,14 @@ struct PlayerStartupView: View {
     let artwork: String?
     var logo: String? = nil
     let isTorrent: Bool
+    var offline = false
     let onClose: () -> Void
 
     @State private var pulse = false
     @State private var drift = false
 
     private var stageText: String {
+        if offline { return "No internet connection. Waiting…" }
         guard let stage = engine.startupProgress?.stage else {
             return isTorrent ? "Connecting to peers" : "Connecting"
         }
@@ -187,7 +189,7 @@ struct PlayerStartupView: View {
 
             VStack {
                 HStack {
-                    Button(action: onClose) {
+                    Button { Haptics.button(); onClose() } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 17, weight: .semibold))
                             .frame(width: 44, height: 44)

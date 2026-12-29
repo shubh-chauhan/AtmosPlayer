@@ -207,9 +207,11 @@ enum QuickPlay {
     }
 
     /// Every addon's streams for a video, asked at once, by the addon's place in `sources`.
-    /// Addons that haven't answered after 10 s are left out.
+    /// Addons that haven't answered after 10 s are left out. `onPartial` gets what is in so far
+    /// after each answer.
     @MainActor
-    static func ask(_ sources: [InstalledAddon], for video: VideoRef) async -> [Int: [StremioStream]] {
+    static func ask(_ sources: [InstalledAddon], for video: VideoRef,
+                    onPartial: (@MainActor ([Int: [StremioStream]]) -> Void)? = nil) async -> [Int: [StremioStream]] {
         guard !sources.isEmpty else { return [:] }
         return await withTaskGroup(of: (Int, [StremioStream]).self) { group in
             for (index, addon) in sources.enumerated() {
@@ -223,6 +225,7 @@ enum QuickPlay {
             for await (index, streams) in group {
                 if index < 0 { break }
                 out[index] = streams
+                await onPartial?(out)
                 if out.count == sources.count { break }
             }
             group.cancelAll()

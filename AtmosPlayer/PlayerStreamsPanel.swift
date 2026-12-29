@@ -20,6 +20,8 @@ struct PlayerStreamsPanel: View {
 
     @State private var choices: [Choice] = []
     @State private var loading = true
+    @State private var answers: [Int: [StremioStream]] = [:]
+    @State private var overdue = false
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
@@ -47,10 +49,28 @@ struct PlayerStreamsPanel: View {
         return current.matches(choice.stream)
     }
 
+    /// Every answer at once if they are quick. After 2.5 s, what is in so far; later answers go
+    /// below it, so no row moves away from under a finger.
     private func load() async {
         let sources = addons.supporting("stream", type: video.type, id: video.videoId)
-        let found = await QuickPlay.ask(sources, for: video)
+        let early = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            overdue = true
+            show(answers, from: sources, final: false)
+        }
+        defer { early.cancel() }
+        let found = await QuickPlay.ask(sources, for: video) { partial in
+            answers = partial
+            if overdue { show(partial, from: sources, final: false) }
+        }
         guard !Task.isCancelled else { return }
+        early.cancel()
+        show(found, from: sources, final: true)
+        loading = false
+    }
+
+    private func show(_ found: [Int: [StremioStream]], from sources: [InstalledAddon], final: Bool) {
         let selected = StreamFilterStore.decode(UserDefaults.standard.string(forKey: StreamFilterStore.key) ?? "")
         var all: [Choice] = []
         for (index, addon) in sources.enumerated() {
@@ -58,11 +78,12 @@ struct PlayerStreamsPanel: View {
                 all.append(Choice(id: "\(index)/\(place)", addonId: addon.id, addonName: addon.manifest.name, stream: stream))
             }
         }
-        // Your filters, unless nothing passes them.
+        // Your filters, unless nothing passes them once every answer is in.
         let passing = all.filter { StreamFilter.matches($0.stream.traits, selected: selected) }
         let saved = UserDefaults.standard.string(forKey: StreamSort.key).flatMap(StreamSort.init) ?? .addon
-        choices = (saved == .addon ? .quality : saved).sorted(passing.isEmpty ? all : passing) { $0.stream.traits }
-        loading = false
+        let wanted = (saved == .addon ? .quality : saved).sorted(final && passing.isEmpty ? all : passing) { $0.stream.traits }
+        let shown = Set(choices.map(\.id))
+        choices += wanted.filter { !shown.contains($0.id) }
     }
 }
 

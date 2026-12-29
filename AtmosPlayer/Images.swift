@@ -252,9 +252,11 @@ struct RemoteImage: View {
             if let resolved = ArtworkURL.best(candidate, maxPixel: maxPixel),
                let hit = ImagePipeline.shared.cached(resolved, maxPixel: maxPixel) {
                 _image = State(initialValue: hit)
-                break
+                return
             }
         }
+        // Looking from the first frame, so the "no picture" symbol doesn't flash first.
+        _loading = State(initialValue: !(candidates.isEmpty && lookup == nil))
     }
 
     @ObservedObject private var connection = Connection.shared
@@ -298,6 +300,9 @@ struct RemoteImage: View {
                         if image !== hit { image = hit }
                         return
                     }
+                    // A card flicked past asks for nothing, so the ones you stop at come first.
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    if Task.isCancelled { return }
                     if let loaded = await ImagePipeline.shared.image(resolved, maxPixel: maxPixel) {
                         if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { image = loaded } }
                         return
@@ -374,9 +379,10 @@ struct LandscapeArtwork: View {
             if let url = ArtworkURL.best(candidate, maxPixel: maxPixel),
                let hit = ImagePipeline.shared.cached(url, maxPixel: maxPixel) {
                 _image = State(initialValue: hit)
-                break
+                return
             }
         }
+        _loading = State(initialValue: !candidates.isEmpty)
     }
 
     var body: some View {
@@ -414,6 +420,9 @@ struct LandscapeArtwork: View {
                         if image !== hit { image = hit }
                         return
                     }
+                    // A card flicked past asks for nothing, so the ones you stop at come first.
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    if Task.isCancelled { return }
                     if let loaded = await ImagePipeline.shared.image(url, maxPixel: maxPixel) {
                         guard !Task.isCancelled else { return }
                         withAnimation(.easeOut(duration: 0.2)) { image = loaded }

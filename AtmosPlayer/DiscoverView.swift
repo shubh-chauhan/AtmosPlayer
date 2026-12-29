@@ -89,6 +89,7 @@ struct TitleArt: View {
     var maxHeight: CGFloat = 80
 
     @State private var logoFailed = false
+    @State private var nameShown = false
 
     var body: some View {
         // The logo is a picture of the title: VoiceOver reads the name.
@@ -101,28 +102,53 @@ struct TitleArt: View {
     @ViewBuilder
     private var content: some View {
         if let logo, !logoFailed, let url = URL(string: logo) {
-            LogoImage(url: url, failed: $logoFailed)
+            // A name already on screen stays until its logo is ready.
+            LogoImage(url: url, failed: $logoFailed, standIn: nameShown ? AnyView(nameText) : nil)
                 .frame(maxHeight: maxHeight)
         } else {
-            Text(name)
-                .font(.title.weight(.heavy))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .minimumScaleFactor(0.6)
+            nameText.onAppear { nameShown = true }
         }
+    }
+
+    private var nameText: some View {
+        Text(name)
+            .font(.title.weight(.heavy))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.white)
+            .lineLimit(2)
+            .minimumScaleFactor(0.6)
     }
 }
 
 struct LogoImage: View {
     let url: URL
     @Binding var failed: Bool
+    /// Shown until the logo is ready.
+    var standIn: AnyView?
     @State private var image: UIImage?
+
+    init(url: URL, failed: Binding<Bool>, standIn: AnyView? = nil) {
+        self.url = url
+        _failed = failed
+        self.standIn = standIn
+        // Already trimmed: in its first frame.
+        _image = State(initialValue: Self.trimmed.object(forKey: url as NSURL))
+    }
+
+    /// Has a logo ready before its page is shown.
+    static func prepare(_ raw: String?) async {
+        guard let raw, let url = URL(string: raw), trimmed.object(forKey: url as NSURL) == nil,
+              let loaded = await ImagePipeline.shared.image(url, maxPixel: 800) else { return }
+        let image = await Task.detached(priority: .utility) { trim(loaded) }.value
+        trimmed.setObject(image, forKey: url as NSURL)
+    }
 
     var body: some View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit()
+            } else if let standIn {
+                standIn
             } else {
                 Color.clear
             }
@@ -613,7 +639,7 @@ struct SearchScreen: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(recent, id: \.self) { text in
-                            Button { Haptics.select(); query = text } label: {
+                            Button { Haptics.select(); dismissKeyboard(); query = text } label: {
                                 Label(text, systemImage: "clock.arrow.circlepath")
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
@@ -711,6 +737,8 @@ struct SearchScreen: View {
             /// A title source for the merged list (and people, from the source that has them).
             case main(String, [MetaPreview], [IMDbSuggest.Person])
             case row(order: Int, CatalogRow?)
+            /// The first answers have been waited with long enough.
+            case waited
         }
         let others = addons.addons.filter { !$0.transportURL.contains("cinemeta") }
         let named = others.filter { addon in addon.manifest.catalogs.contains { $0.isSearchable } }.count > 1
@@ -778,6 +806,14 @@ struct SearchScreen: View {
             group.addTask {
                 .main("cinemeta/series", await Cinemeta.search(type: "series", text), [])
             }
+            // The main sources are drawn together when they answer about the same time: each one
+            // re-ranks the grid, and a poster moved as it was being tapped.
+            var waited = false, undrawn = false
+            var people: [IMDbSuggest.Person] = []
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                return .waited
+            }
             for job in addonJobs {
                 group.addTask {
                     let items = (try? await StremioClient.catalog(job.addon, job.catalog, search: text, timeout: 8)) ?? []
@@ -786,22 +822,25 @@ struct SearchScreen: View {
             }
             for await answer in group {
                 if Task.isCancelled { group.cancelAll(); return }
-                var changed = false
-                var found: [IMDbSuggest.Person] = []
                 switch answer {
                 case .main(let key, let items, let list):
                     pending -= 1
-                    if !items.isEmpty { pools[key] = items; changed = true }
-                    found = list
+                    if !items.isEmpty { pools[key] = items; undrawn = true }
+                    if !list.isEmpty { people = list; undrawn = true }
                 case .row(let order, let result):
                     addonsPending -= 1
-                    if let result { addonRows.append((order, result)); changed = true }
+                    if let result { addonRows.append((order, result)); undrawn = true }
+                case .waited:
+                    waited = true
                 }
-                guard changed || !found.isEmpty else { continue }
+                // All in: the wait has nothing left to wait for.
+                if pending <= 0, addonsPending <= 0 { group.cancelAll() }
+                guard undrawn, waited || pending <= 0 else { continue }
+                undrawn = false
                 let next = rows()
                 show {
                     results = next
-                    if !found.isEmpty { people = found }
+                    if !people.isEmpty { self.people = people }
                 }
             }
         }

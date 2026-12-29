@@ -139,6 +139,7 @@ struct HomeView: View {
     }
 
     private func start(_ item: PlayItem) {
+        dismissKeyboard()
         guard model.engine != nil else {
             message = "Player engine unavailable."
             Haptics.error()

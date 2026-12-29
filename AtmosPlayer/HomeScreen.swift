@@ -17,6 +17,8 @@ struct HomeScreen: View {
     @ObservedObject private var watchedMarks = WatchedStore.shared
 
     @State private var path = NavigationPath()
+    /// The next page opens without a tap of its own.
+    @State private var quietPush = false
     @AppStorage(HomeCinema.key) private var cinema = ""
     /// Title pages zoom out of the card tapped.
     @Namespace private var zoom
@@ -207,7 +209,10 @@ struct HomeScreen: View {
             }
         }
         // A page opening, however it was tapped.
-        .onChange(of: path.count) { old, new in if new > old { Haptics.button() } else if new < old { Haptics.back() } }
+        .onChange(of: path.count) { old, new in
+            // Continue Watching gave its own when it was tapped.
+            if quietPush { quietPush = false; return }
+            if new > old { Haptics.button() } else if new < old { Haptics.back() } }
         .task(id: coordinator.pendingResume) {
             guard let id = coordinator.pendingResume else { return }
             coordinator.pendingResume = nil
@@ -306,6 +311,7 @@ struct HomeScreen: View {
         } else {
             // Asked for by the widget during another film: the list must not open behind it.
             coordinator.current = nil
+            quietPush = true
             path.append(StreamsRoute(video: video, queue: queue, startOver: startOver))
         }
     }
@@ -564,7 +570,9 @@ struct HeroCarousel: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var current: String?
-    @State private var dragging = false
+    /// Gesture state, so it also ends when the page's scrolling takes the swipe over: left on,
+    /// it froze the page and kept its trailer from ever starting.
+    @GestureState private var dragging = false
     /// 0…1: how far the current page's timer has run (drives the indicator).
     @State private var fill: CGFloat = 0
     @State private var cycle = 0
@@ -637,13 +645,12 @@ struct HeroCarousel: View {
             // up and down from here, and taps on the page and its buttons still go through.
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
-                    .onChanged { value in
-                        if !dragging, abs(value.translation.width) > abs(value.translation.height) { dragging = true }
+                    .updating($dragging) { value, state, _ in
+                        if !state, abs(value.translation.width) > abs(value.translation.height) { state = true }
                     }
                     .onEnded { value in
                         let dx = value.translation.width, dy = value.translation.height
                         let flick = value.predictedEndTranslation.width
-                        dragging = false
                         guard abs(dx) > abs(dy) * 1.3, abs(dx) > 50 || abs(flick) > 140 else {
                             cycle += 1
                             return
@@ -706,6 +713,7 @@ struct HeroCarousel: View {
                                                fallbacks: ArtworkURL.heroFallbacks(id: neighbour.id, background: neighbour.background,
                                                                                    poster: neighbour.poster, portrait: !wide),
                                                maxPixel: HeroCard.pixels)
+                await LogoImage.prepare(neighbour.logo)
                 await findTrailer(neighbour)
             }
         }
@@ -1161,7 +1169,10 @@ struct CatalogGridScreen: View {
                         }
                         .buttonStyle(CardButtonStyle())
                         .onAppear {
-                            if item.id == items.last?.id { Task { await loadMore() } }
+                            // A few rows ahead, so scrolling doesn't run into the end. After an
+                            // empty answer only the last card asks again.
+                            let near = emptyPages == 0 ? items.suffix(12).contains { $0.id == item.id } : item.id == items.last?.id
+                            if near { Task { await loadMore() } }
                         }
                     }
                 }
