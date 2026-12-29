@@ -1601,7 +1601,7 @@ struct UpNextCard: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            RemoteImage(url: next.background ?? next.poster, maxPixel: 400)
+            RemoteImage(url: next.background ?? next.poster, maxPixel: 720)
                 .frame(width: 128, height: 72)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 6) {

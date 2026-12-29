@@ -1026,7 +1026,7 @@ struct EpisodeCard: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 RemoteImage(candidates: [video.thumbnail].compactMap { $0 } + fallbacks.filter { $0 != video.thumbnail },
-                            maxPixel: 900, placeholderSymbol: "tv")
+                            maxPixel: ArtworkURL.widePixels, placeholderSymbol: "tv")
                     .frame(width: width, height: width * 9 / 16)
                     .opacity(video.upcoming ? 0.45 : 1)
                 if let progress, !watched {

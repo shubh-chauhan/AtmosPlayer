@@ -108,7 +108,7 @@ struct CalendarEpisodeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottomLeading) {
-                LandscapeArtwork(candidates: still, maxPixel: 900)
+                LandscapeArtwork(candidates: still)
                 LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
                 if let logo = item.series.logo, let url = URL(string: logo) {
                     LogoImage(url: url, failed: .constant(false))

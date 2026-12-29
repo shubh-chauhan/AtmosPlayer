@@ -511,7 +511,7 @@ struct DownloadRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: entry.video), maxPixel: 300)
+                LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: entry.video), maxPixel: 600)
                     .frame(width: 96, height: 54)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {

@@ -53,8 +53,8 @@ enum SpotlightIndex {
             attributes.title = ref.name
             attributes.contentDescription = ref.type == "series" ? "Series" : "Movie"
             // A poster already in memory, for the first ones (encoding them all would be slow).
-            if index < 60, let poster = ref.poster, let url = ArtworkURL.best(poster, maxPixel: 720),
-               let image = ImagePipeline.shared.cached(url, maxPixel: 720) {
+            if index < 60, let poster = ref.poster, let url = ArtworkURL.best(poster, maxPixel: ArtworkURL.posterPixels),
+               let image = ImagePipeline.shared.cached(url, maxPixel: ArtworkURL.posterPixels) {
                 attributes.thumbnailData = image.jpegData(compressionQuality: 0.7)
             }
             return CSSearchableItem(uniqueIdentifier: identifier(ref), domainIdentifier: domain, attributeSet: attributes)

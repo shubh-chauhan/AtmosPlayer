@@ -367,7 +367,7 @@ struct RankedCard: View {
         HStack(alignment: .bottom, spacing: Device.size(rank == 10 ? -30 : -18)) {
             RankNumber(rank: rank)
             RemoteImage(candidates: ArtworkURL.posters(id: item.id, poster: item.poster),
-                        lookup: ArtworkLookup(id: item.id, type: item.type, kind: .poster), maxPixel: 600)
+                        lookup: ArtworkLookup(id: item.id, type: item.type, kind: .poster), maxPixel: ArtworkURL.posterPixels)
                 .frame(width: Device.size(112), height: Device.size(168))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.08)))
@@ -408,7 +408,7 @@ struct WideCard: View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottomLeading) {
                 RemoteImage(candidates: ArtworkURL.backdrops(id: item.id, background: item.background, poster: item.poster),
-                            lookup: ArtworkLookup(id: item.id, type: item.type, kind: .backdrop), maxPixel: 900)
+                            lookup: ArtworkLookup(id: item.id, type: item.type, kind: .backdrop), maxPixel: ArtworkURL.widePixels)
                 LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
                 if let logo = item.logo, let url = URL(string: logo) {
                     LogoImage(url: url, failed: .constant(false))
@@ -458,7 +458,7 @@ struct ContinueTile<Actions: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: onPlay) {
                 ZStack(alignment: .bottomLeading) {
-                    LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: entry.ref), maxPixel: 1000)
+                    LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: entry.ref))
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: "play.fill")

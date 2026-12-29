@@ -57,7 +57,7 @@ struct StreamsView: View {
         List {
             Section {
                 HStack(spacing: 14) {
-                    LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: video), maxPixel: 400)
+                    LandscapeArtwork(candidates: ArtworkURL.landscapeCandidates(for: video), maxPixel: 720)
                         .frame(width: 120, height: 68)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {

@@ -276,7 +276,7 @@ struct PersonAvatar: View {
                 .foregroundStyle(.white.opacity(0.92))
             if let photo {
                 // Faces sit in the upper part of a portrait photo.
-                RemoteImage(url: photo, maxPixel: Int(size * 3), placeholderSymbol: "")
+                RemoteImage(url: photo, maxPixel: Int(size * 4.5), placeholderSymbol: "")
                     .frame(width: size, height: size * 1.25)
                     .frame(width: size, height: size, alignment: .top)
                     .transition(.opacity)

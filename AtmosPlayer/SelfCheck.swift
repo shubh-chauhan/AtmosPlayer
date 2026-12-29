@@ -170,6 +170,14 @@ enum SelfCheck {
         expect(ArtworkURL.best(backdrop, maxPixel: 2400)?.absoluteString == "https://image.tmdb.org/t/p/original/x.jpg"
                && ArtworkURL.best(backdrop, maxPixel: 900)?.absoluteString == backdrop,
                "TMDB art is asked for at full size only when the frame needs it")
+        func asked(_ address: String, _ pixels: Int) -> String? { ArtworkURL.best(address, maxPixel: pixels)?.absoluteString }
+        let tmdb = "https://image.tmdb.org/t/p/", hub = "https://images.metahub.space/poster/"
+        expect(asked(tmdb + "w500/p.jpg", ArtworkURL.posterPixels) == tmdb + "w780/p.jpg"
+               && asked(tmdb + "w780/p.jpg", ArtworkURL.posterPixels) == tmdb + "w780/p.jpg"
+               && asked(hub + "small/tt1/img", ArtworkURL.posterPixels) == hub + "large/tt1/img",
+               "poster cards use the 780-pixel files, not the full-size ones")
+        expect(asked("https://episodes.metahub.space/tt1/1/1/w780.jpg", ArtworkURL.widePixels) == "https://episodes.metahub.space/tt1/1/1/w1280.jpg"
+               && asked(tmdb + "w185/f.jpg", 342) == tmdb + "h632/f.jpg", "stills and faces are sharp enough for their cards")
         expect(MetaResolver.trailerList("a", "b", ["b", "c", "a"]) == ["a", "b", "c"]
                && MetaResolver.trailerList(nil, nil, []) == [],
                "trailers are tried in order, each once")

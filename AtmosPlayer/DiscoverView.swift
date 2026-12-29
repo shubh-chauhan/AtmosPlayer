@@ -310,7 +310,7 @@ struct PosterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             RemoteImage(candidates: ArtworkURL.posters(id: id, poster: poster),
-                        lookup: id.map { ArtworkLookup(id: $0, type: type, kind: .poster) }, maxPixel: 720)
+                        lookup: id.map { ArtworkLookup(id: $0, type: type, kind: .poster) }, maxPixel: ArtworkURL.posterPixels)
                 .frame(width: width, height: width * 1.5)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.08)))

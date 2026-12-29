@@ -21,11 +21,12 @@ actor ImagePipeline {
 
     init() {
         memory.countLimit = 400
-        // iPad heroes decode bigger, and iPads have the memory for it.
-        memory.totalCostLimit = (Device.isPad ? 220 : 120) * 1024 * 1024
+        // Room for about a hundred posters, so scrolling back doesn't decode them again. iPad
+        // heroes decode bigger, and iPads have the memory for it. (iOS empties it when memory is short.)
+        memory.totalCostLimit = (Device.isPad ? 360 : 240) * 1024 * 1024
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024,
-                                   diskCapacity: 400 * 1024 * 1024,
+                                   diskCapacity: 700 * 1024 * 1024,
                                    diskPath: "images")
         config.requestCachePolicy = .returnCacheDataElseLoad
         session = URLSession(configuration: config)
@@ -133,6 +134,12 @@ actor ImagePipeline {
 /// poster (300×450), which looks soft at three pixels per point; the same image exists at
 /// 500×750 ("medium") and 780×1170 ("large").
 enum ArtworkURL {
+    /// Longest side a poster card is decoded to: from the 780-pixel-wide files, more than any card
+    /// shows. One size everywhere, so a poster decoded for one row is ready for the next.
+    static let posterPixels = 930
+    /// The same for 16:9 cards (backdrops, episode stills).
+    static let widePixels = 1200
+
     /// The title's logo from MetaHub (what Cinemeta itself lists), for IMDb ids.
     /// A title's posters, best first: TMDB's when the title came with one, then MetaHub's (the
     /// art Cinemeta lists, at the size needed), then whatever its addon gave.
@@ -193,6 +200,15 @@ enum ArtworkURL {
             for (size, width) in [("/w780/", 780), ("/w1280/", 1280)] where text.contains(size) && maxPixel > width * 6 / 5 {
                 text = text.replacingOccurrences(of: size, with: "/original/")
             }
+            // Posters come linked at 500 pixels wide, people at 185, service logos at 92.
+            for (size, larger, height) in [("/w500/", "/w780/", 750), ("/w185/", "/h632/", 278), ("/w92/", "/w154/", 92)]
+            where text.contains(size) && maxPixel > height {
+                text = text.replacingOccurrences(of: size, with: larger)
+            }
+        }
+        // Episode stills: 780 pixels wide is less than a card shows.
+        if text.contains("episodes.metahub.space/"), maxPixel > 936 {
+            text = text.replacingOccurrences(of: "/w780.jpg", with: "/w1280.jpg")
         }
         // IMDb artwork (from search): ask Amazon's image server for the size needed, not the original.
         if text.contains("media-amazon.com/images/"), let range = text.range(of: "._V1_") {
@@ -344,14 +360,14 @@ extension ArtworkURL {
 /// whole over a blurred copy of itself instead of being cropped to a strip.
 struct LandscapeArtwork: View {
     let candidates: [String]
-    var maxPixel: Int = 1000
+    var maxPixel: Int = ArtworkURL.widePixels
 
     @ObservedObject private var connection = Connection.shared
     @State private var image: UIImage?
     /// Still looking: a pulsing stand-in, not the "no picture" symbol.
     @State private var loading = false
 
-    init(candidates: [String], maxPixel: Int = 1000) {
+    init(candidates: [String], maxPixel: Int = ArtworkURL.widePixels) {
         self.candidates = candidates
         self.maxPixel = maxPixel
         for candidate in candidates {
